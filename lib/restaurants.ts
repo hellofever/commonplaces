@@ -5,21 +5,24 @@ import type { Restaurant, RestaurantInput } from "./types";
 const RESTAURANT_SELECT = `
   *,
   primary_tag:tags!restaurants_primary_tag_id_fkey(id, kind, name, color, icon),
-  restaurant_tags(tag:tags(id, kind, name, color, icon))
+  restaurant_tags(tag:tags(id, kind, name, color, icon)),
+  photo_count:restaurant_photos(count)
 `;
 
 interface RawRestaurantRow {
   restaurant_tags?: { tag: Tag }[];
   primary_tag?: Tag | null;
+  photo_count?: { count: number }[];
   [key: string]: unknown;
 }
 
 function normalize(row: RawRestaurantRow): Restaurant {
   const allTags = (row.restaurant_tags ?? []).map((rt) => rt.tag);
-  const { restaurant_tags: _restaurantTags, primary_tag, ...rest } = row;
+  const { restaurant_tags: _restaurantTags, primary_tag, photo_count, ...rest } = row;
   return {
-    ...(rest as Omit<Restaurant, "primaryTag" | "types" | "tags" | "areas">),
+    ...(rest as Omit<Restaurant, "primaryTag" | "types" | "tags" | "areas" | "photo_count">),
     primaryTag: primary_tag ?? null,
+    photo_count: photo_count?.[0]?.count ?? 0,
     types: allTags.filter((t) => t.kind === "type"),
     tags: allTags.filter((t) => t.kind === "tags"),
     areas: allTags.filter((t) => t.kind === "area"),

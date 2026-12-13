@@ -177,11 +177,15 @@ export function RestaurantDetailView({
         </div>
       )}
 
-      {/* Hidden entirely (no placeholder, no gap) once loading finds no photos. */}
-      {(photosLoading || photos.length > 0) && (
+      {/* The row only exists when the place has photos: photo_count arrives with the
+          place itself, so the sheet knows before it fetches and shows exactly that many
+          placeholders (no "3 grey boxes, then nothing" flash). The fetch still runs when
+          the count is 0, in case it's stale (e.g. photos added on another device), and
+          the row appears if any turn up. */}
+      {(photos.length > 0 || (photosLoading && restaurant.photo_count > 0)) && (
         <div className="-mx-1 flex gap-2 overflow-x-auto px-1">
           {photosLoading ? (
-            Array.from({ length: 3 }).map((_, i) => (
+            Array.from({ length: restaurant.photo_count }).map((_, i) => (
               <div
                 key={i}
                 className="h-28 w-28 shrink-0 animate-pulse rounded-lg bg-black/5 dark:bg-white/10"

@@ -129,8 +129,12 @@ export function AddRestaurantFlow({
     if (pendingPhotoPaths.length) {
       await linkPendingPhotos(saved.id, pendingPhotoPaths);
     }
-    onSaved(saved);
-    return saved;
+    // `saved` was fetched before the pending photos were linked, so its count is short.
+    const result = pendingPhotoPaths.length
+      ? { ...saved, photo_count: saved.photo_count + pendingPhotoPaths.length }
+      : saved;
+    onSaved(result);
+    return result;
   }
 
   async function handleDelete() {

@@ -32,6 +32,9 @@ export interface Restaurant {
   types: Tag[];
   tags: Tag[];
   areas: Tag[];
+  // Count of restaurant_photos rows, embedded in the same query (no extra round trip)
+  // so the detail sheet knows up front whether to show a photo row at all.
+  photo_count: number;
 }
 
 export interface RestaurantPhoto {

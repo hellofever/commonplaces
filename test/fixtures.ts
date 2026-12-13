@@ -37,6 +37,7 @@ export function makeRestaurant(overrides: Partial<Restaurant> = {}): Restaurant 
     types: [],
     tags: [],
     areas: [],
+    photo_count: 0,
     ...overrides,
   };
 }
