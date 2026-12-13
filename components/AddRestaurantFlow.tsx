@@ -191,7 +191,7 @@ export function AddRestaurantFlow({
   }
 
   // Search step. Mobile (below sm): tall sheet (24px short of the top, see AppShell) with
-  // the field at its top and a close button beside it, no Search button -- the
+  // an "Add place" heading and close button at its top, the field below, no Search button -- the
   // keyboard's Search/Return key submits -- then "add manually", then results, with a
   // "Loading…" line in their place while a search runs. Desktop (sm+) keeps the dialog
   // layout: title row, field + Search button, "add manually", then results.
@@ -202,6 +202,19 @@ export function AddRestaurantFlow({
         onClose={onClose}
         className="hidden sm:flex"
       />
+      {/* Mobile heading: same style as the place name on the map card (text-xl bold),
+          with the close button moved up beside it, so the field below gets the full width. */}
+      <div className="-mr-3 flex items-center justify-between sm:hidden">
+        <h2 className="text-xl font-bold">Add place</h2>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="flex h-12 w-12 shrink-0 items-center justify-center text-black/50 dark:text-white/50"
+        >
+          <X size={24} weight="bold" />
+        </button>
+      </div>
       <div className="flex items-center gap-2">
         <form onSubmit={runSearch} className="flex min-w-0 flex-1 gap-2">
           <input
@@ -219,14 +232,6 @@ export function AddRestaurantFlow({
             {loading ? "…" : "Search"}
           </button>
         </form>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close"
-          className="flex h-12 w-12 shrink-0 items-center justify-center text-black/50 sm:hidden dark:text-white/50"
-        >
-          <X size={24} weight="bold" />
-        </button>
       </div>
       <button
         onClick={addManually}
