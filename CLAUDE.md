@@ -22,12 +22,20 @@ searching Google Places (autofills address/phone/hours) or entering it manually.
   destination creation. Called only from server routes (`app/api/places/*/route.ts`),
   never from the browser, so the Places key never ships to the client. The routes
   require a signed-in caller: clients go through `lib/placesApi.ts` (`placesFetch`),
-  which attaches the Supabase session token, verified server-side by
-  `app/api/places/requireUser.ts` — an unauthenticated caller can't burn Places quota.
+  whose same-origin request carries the Supabase session cookie. `proxy.ts` rejects
+  signed-out `/api/*` calls with a 401, and `app/api/places/requireUser.ts` re-checks the
+  cookie in the route — an unauthenticated caller can't burn Places quota.
   Search accepts an optional `bias` (circle around the active destination, radius
   `DESTINATION_BIAS_RADIUS_METERS` in `lib/geo.ts`).
 - **Auth:** Supabase email/password, tied to the owner's personal email. No magic link,
-  no separate login route — `AppShell` shows `LoginForm` inline when there's no session.
+  sessions are cookie-based via `@supabase/ssr`. `proxy.ts` (Next 16's renamed
+  middleware) calls `getClaims()` on every request to verify/refresh the session and
+  redirects signed-out visitors to `/login` (`app/login/page.tsx` → `LoginForm`, which
+  returns to the `?next=` path after sign-in). Three clients: `lib/supabase.ts`
+  (`createBrowserClient`, client components), `lib/supabaseServer.ts`
+  (`createServerClient`, one per request, route handlers/Server Components), and the
+  inline one in `proxy.ts`. `AppShell` still tracks the session client-side, for the
+  per-user remount key and to bounce to `/login` if a session ends mid-visit.
   Sign-in only: there is deliberately no in-app sign-up (RLS grants full write access to
   any authenticated user, so open sign-up would mean open write access). New accounts
   are created from the Supabase dashboard, where "Allow new users to sign up" must also
@@ -64,7 +72,8 @@ searching Google Places (autofills address/phone/hours) or entering it manually.
 - `app/` — `page.tsx` is the *only* real page: Map/List/Sheet are one route switched by
   `?view=` (see UI structure). `app/list/page.tsx` and `app/sheet/page.tsx` are just
   redirect shims to `/?view=list|sheet` for old bookmarks. `api/places/{search,details}/`
-  is the server-only Places proxy. No `src/` dir.
+  is the server-only Places proxy. `login/page.tsx` is the sign-in page. `proxy.ts` (repo
+  root) is the session refresh + sign-in gate (see Auth). No `src/` dir.
 - `components/` — key pieces:
   - `AppShell` — auth gate, `RestaurantUIContext`, the cached data layer + Realtime
     subscription, destination state, and the shared detail/add/edit `BottomSheet`.
@@ -84,7 +93,8 @@ searching Google Places (autofills address/phone/hours) or entering it manually.
 - `components/sheet/` — inline-editable cell components used only by the Sheet view
   (`EditableTextCell`, `PriceCell`, `AddressCell`, `FavStar`).
 - `lib/` —
-  - Data: `supabase.ts` (client), `restaurants.ts`, `tags.ts` (taxonomy, icons,
+  - Data: `supabase.ts` (browser client), `supabaseServer.ts` (per-request server
+    client), `supabaseEnv.ts` (URL/key with build-safe placeholders), `restaurants.ts`, `tags.ts` (taxonomy, icons,
     `suggestTagName`), `destinations.ts`, `photos.ts` (Storage + signed-URL cache),
     `sheetPrefs.ts` (per-user Sheet column layout), `types.ts`.
   - Behaviour: `useOptimisticSave.ts` (apply → write → revert-on-error hook used by
@@ -304,9 +314,6 @@ The app is used heavily on iPhone Safari; several past bugs came from this, so p
   was a unilateral scope call, not a confirmed decision — flag if you want every cell
   draftable before save.
 - Photo count limit (10) and Type/Area cardinality are enforced client-side only.
-- Auth check is client-side only (no `@supabase/ssr` middleware/proxy setup) — acceptable
-  because the real security boundary is Postgres RLS, not the client gate. Worth adding
-  proper SSR session handling later for a cleaner logged-out experience.
 - No test suite (`package.json` has dev/build/start/lint only).
 - Node locally is v20.14; Supabase's JS packages prefer v22+ (warning only, not blocking).
 
@@ -331,9 +338,11 @@ The app is used heavily on iPhone Safari; several past bugs came from this, so p
 
 - This is **not** the Next.js you know from training data — read `@AGENTS.md` and the
   docs it points to before assuming an API/convention.
-- The real security boundary is Postgres RLS, not the client-side auth gate in
-  `AppShell` — don't "fix" the client-only auth check without discussing it first, it's
-  a deliberate simplification (see Known simplifications).
+- The real security boundary is Postgres RLS. `proxy.ts` is a convenience gate (no
+  logged-out flash, no anonymous Places calls), not a substitute for RLS. Follow
+  Supabase's `@supabase/ssr` rules there: nothing between `createServerClient` and
+  `getClaims()`, never `getSession()` in server code, and return the proxy's own
+  response (or copy its cookies + cache headers onto a redirect).
 - Any new table needs RLS enabled + policies in its migration, and must be added to the
   `supabase_realtime` publication if other devices should see changes live.
 - New Tags/Area rows need a `destination_id`; Type rows must not have one (DB CHECK).

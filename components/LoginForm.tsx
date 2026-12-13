@@ -1,7 +1,14 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+
+// Only same-origin paths -- `next` comes from the URL, so an absolute or
+// protocol-relative value would make this an open redirect.
+function safeNextPath(next: string | null): string {
+  return next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/";
+}
 
 // Sign-in only: the group's accounts already exist, and an in-app sign-up form
 // would hand full read/write access (RLS grants it to any authenticated user) to
@@ -13,14 +20,21 @@ export function LoginForm() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const router = useRouter();
+  const searchParams = useSearchParams();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setError(null);
     const { error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) setError(error.message);
-    setLoading(false);
+    if (error) {
+      setError(error.message);
+      setLoading(false);
+      return;
+    }
+    router.replace(safeNextPath(searchParams.get("next")));
+    router.refresh();
   }
 
   return (

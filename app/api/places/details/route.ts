@@ -23,7 +23,7 @@ interface PlaceDetailsResult {
 }
 
 export async function POST(request: Request) {
-  const unauthorized = await requireUser(request);
+  const unauthorized = await requireUser();
   if (unauthorized) return unauthorized;
 
   let placeId: unknown;

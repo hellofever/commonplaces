@@ -13,6 +13,7 @@
   "dependencies": {
     "@googlemaps/markerclusterer": "^2.6.2",
     "@phosphor-icons/react": "^2.1.10",
+    "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.110.2",
     "@vis.gl/react-google-maps": "^1.9.0",
     "class-variance-authority": "^0.7.1",

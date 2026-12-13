@@ -14,7 +14,6 @@ import { Header } from "./Header";
 import { BottomSheet } from "./BottomSheet";
 import { RestaurantDetailView } from "./RestaurantDetailView";
 import { AddRestaurantFlow } from "./AddRestaurantFlow";
-import { LoginForm } from "./LoginForm";
 
 type SheetState =
   | { kind: "detail"; restaurant: Restaurant }
@@ -132,8 +131,14 @@ function upsertByIdSortedByCreatedAt<T extends { id: string; created_at: string 
   return next;
 }
 
+// proxy.ts is the real gate: a signed-out request never reaches a page other than
+// /login. This client-side session is still tracked for the per-user remount key below
+// and to bounce to /login when a session ends mid-visit (sign-out, revoked refresh).
 export function AppShell({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null | undefined>(undefined);
+  const pathname = usePathname();
+  const router = useRouter();
+  const onLoginPage = pathname === "/login";
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
@@ -143,8 +148,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return () => subscription.unsubscribe();
   }, []);
 
-  if (session === undefined) return <Loading />;
-  if (!session) return <LoginForm />;
+  useEffect(() => {
+    if (session === null && !onLoginPage) router.replace("/login");
+  }, [session, onLoginPage, router]);
+
+  if (onLoginPage) return <>{children}</>;
+  if (!session) return <Loading />;
 
   // Keyed by session.user.id so a different user signing in on the same browser
   // (shared device) always mounts a fresh AuthenticatedShell instance instead of
