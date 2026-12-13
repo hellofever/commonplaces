@@ -9,11 +9,13 @@ import { fetchRestaurants } from "@/lib/restaurants";
 import { fetchTags, type Tag, type TagKind } from "@/lib/tags";
 import { fetchDestinations, type Destination } from "@/lib/destinations";
 import { getLastDestinationId, setLastDestinationId } from "@/lib/preferences";
+import { fetchUserSettings, saveUserSettings, type UserSettings } from "@/lib/userSettings";
 import type { Restaurant } from "@/lib/types";
 import { Header } from "./Header";
 import { BottomSheet } from "./BottomSheet";
 import { RestaurantDetailView } from "./RestaurantDetailView";
 import { AddRestaurantFlow } from "./AddRestaurantFlow";
+import { AccountSettingsSync } from "./AccountSettingsSync";
 
 type SheetState =
   | { kind: "detail"; restaurant: Restaurant }
@@ -186,16 +188,50 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [destinationSwitching, setDestinationSwitching] = useState(false);
 
+  // Account-level settings (lib/userSettings.ts): undefined while loading, null when
+  // there's nothing saved (or it couldn't be loaded). Refetched whenever the app comes
+  // back to the foreground, so a change made on another device shows up here without a
+  // reload -- clustering/appearance get applied by AccountSettingsSync; the destination
+  // is only used for the initial pick below, never to yank the map mid-session.
+  const [accountSettings, setAccountSettings] = useState<UserSettings | null | undefined>(undefined);
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      // A hung request mustn't hold the app on its loading screen: after 4s carry on
+      // with this device's values (a late response still applies when it lands).
+      const timeout = setTimeout(() => {
+        if (!cancelled) setAccountSettings((s) => (s === undefined ? null : s));
+      }, 4000);
+      fetchUserSettings()
+        .then((s) => {
+          if (!cancelled) setAccountSettings(s);
+        })
+        .finally(() => clearTimeout(timeout));
+    };
+    load();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+
   const destinationParam = searchParams.get("destination");
-  // Falls back to the last destination this device was on (see the persist effect
-  // below), not always the oldest one -- but only if that id still refers to a
-  // destination that actually exists (it may have been deleted since, or this may be
-  // the first-ever load with nothing saved yet).
+  // Falls back to the last destination this account was on (any device), then this
+  // device's own last one, then the oldest -- each only if that id still refers to a
+  // destination that exists (it may have been deleted since, or nothing's saved yet).
+  const accountDestinationId = accountSettings?.lastDestinationId ?? null;
   const lastDestinationId = getLastDestinationId();
+  const exists = (id: string | null): id is string => !!id && destinations.some((d) => d.id === id);
   const fallbackDestinationId =
-    (lastDestinationId && destinations.some((d) => d.id === lastDestinationId)
-      ? lastDestinationId
-      : destinations[0]?.id) ?? null;
+    (exists(accountDestinationId)
+      ? accountDestinationId
+      : exists(lastDestinationId)
+        ? lastDestinationId
+        : destinations[0]?.id) ?? null;
   // Real state, not derived from the URL every render -- switchDestination (below)
   // sets this directly so a switch can never get stuck on a URL update that silently
   // fails to commit. Observed directly on an iOS Safari session: raw
@@ -210,12 +246,14 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
   // give us something to work with -- mirrors the old URL-param-then-last-used-then-
   // oldest fallback chain, but only runs while nothing's been picked yet this session.
   useEffect(() => {
-    if (activeDestinationId || !destinationsAndTypesLoaded) return;
+    // Waits for the account settings too (bounded by their 4s timeout), so the app
+    // doesn't open on this device's stale destination and then jump.
+    if (activeDestinationId || !destinationsAndTypesLoaded || accountSettings === undefined) return;
     const initial = destinationParam ?? fallbackDestinationId;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (initial) setActiveDestinationId(initial);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDestinationId, destinationsAndTypesLoaded, destinationParam, fallbackDestinationId]);
+  }, [activeDestinationId, destinationsAndTypesLoaded, destinationParam, fallbackDestinationId, accountSettings]);
 
   // Per-destination restaurant cache, so switching back to a destination already
   // visited this session renders instantly from cache instead of waiting on a fresh
@@ -239,8 +277,21 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
   // reload, or sign-in on this device) -- runs for every change, including the
   // canonicalization effect's own first write, so it stays current even if the
   // previously-remembered destination was deleted out from under it.
+  // Also saved to the account, so every other device (including the iOS Home Screen
+  // app, which has its own localStorage) opens here next time.
+  // Saves only when the active destination itself changes -- a refetched account value
+  // (another device's newer choice, seen on foregrounding) must not be overwritten by
+  // this device just for being open. The very first pick skips the save when it simply
+  // came from the account.
+  const accountDestinationRef = useRef(accountDestinationId);
   useEffect(() => {
-    if (activeDestinationId) setLastDestinationId(activeDestinationId);
+    accountDestinationRef.current = accountDestinationId;
+  }, [accountDestinationId]);
+  useEffect(() => {
+    if (!activeDestinationId) return;
+    setLastDestinationId(activeDestinationId);
+    if (activeDestinationId === accountDestinationRef.current) return;
+    void saveUserSettings({ lastDestinationId: activeDestinationId });
   }, [activeDestinationId]);
 
   async function syncRestaurants(destinationId: string | null = activeDestinationId) {
@@ -451,6 +502,7 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
         removeDestinationFromCache,
       }}
     >
+      <AccountSettingsSync settings={accountSettings} />
       <Header onAdd={() => setSheet({ kind: "add" })} />
       <main className="flex min-h-0 flex-1 flex-col">{children}</main>
 
