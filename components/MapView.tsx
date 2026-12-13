@@ -117,23 +117,93 @@ function FitToFilter({ active, restaurants }: { active: boolean; restaurants: Ge
   return null;
 }
 
-// Fits the map to every geo-tagged restaurant once, right after the (async) restaurant
-// list first resolves -- `done` guards it to run at most once per mount, so it doesn't
-// fight the user's own panning/zooming afterwards, or FitToFilter/RecenterOnDestinationChange
-// on later renders. Skipped when a filter is already active (FitToFilter owns the fit
-// in that case) or the map is deep-linking to one specific place (PanToSelectedRestaurant
-// owns it).
-function FitToAllOnLoad({ restaurants, skip }: { restaurants: GeoRestaurant[]; skip: boolean }) {
+// The first view once the (async) restaurant list resolves: centred on the user, zoomed
+// out just far enough to show their nearest INITIAL_NEARBY_COUNT pins (same maths as the
+// locate button's "nearby" step). When location is unavailable, denied, slow, or outside
+// this destination, it opens on the destination's own point at DESTINATION_ZOOM instead
+// (see fitAll below). Runs at most
+// once per mount (`done`), so it never fights the user's own panning afterwards, and is
+// skipped when a filter is active (FitToFilter owns the fit) or the map is deep-linking
+// to one place (PanToSelectedRestaurant owns it).
+//
+// No double jump: the camera stays on the destination's default centre while the
+// location request is in flight, then makes exactly one move -- to the user, or to the
+// destination if the fix doesn't arrive within INITIAL_LOCATION_TIMEOUT_MS. A fix that lands
+// after the fallback has already run is ignored.
+const INITIAL_NEARBY_COUNT = 20;
+const INITIAL_LOCATION_TIMEOUT_MS = 4000;
+
+function InitialView({
+  restaurants,
+  destination,
+  skip,
+  onNearby,
+}: {
+  restaurants: GeoRestaurant[];
+  destination: Destination | null;
+  skip: boolean;
+  onNearby: (position: { lat: number; lng: number }) => void;
+}) {
   const map = useMap();
   const done = useRef(false);
   const hasData = restaurants.length > 0;
+  const latest = useRef({ restaurants, destination, onNearby });
+  useEffect(() => {
+    latest.current = { restaurants, destination, onNearby };
+  });
+
   useEffect(() => {
     if (done.current || !map || skip || !hasData) return;
     done.current = true;
-    const bounds = new google.maps.LatLngBounds();
-    restaurants.forEach((r) => bounds.extend({ lat: r.lat, lng: r.lng }));
-    animateFitBounds(map, bounds);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    let settled = false;
+
+    // No usable location: open on the destination's own point (picked via Google search
+    // when the destination was created) at the default city zoom. Only a destination
+    // without stored coordinates falls back to fitting every pin.
+    function fitAll() {
+      if (settled || !map) return;
+      settled = true;
+      const dest = latest.current.destination;
+      if (dest?.lat != null && dest?.lng != null) {
+        animateCameraTo(map, { lat: dest.lat, lng: dest.lng, zoom: DESTINATION_ZOOM });
+        return;
+      }
+      const bounds = new google.maps.LatLngBounds();
+      latest.current.restaurants.forEach((r) => bounds.extend({ lat: r.lat, lng: r.lng }));
+      animateFitBounds(map, bounds);
+    }
+
+    if (!navigator.geolocation) {
+      fitAll();
+      return;
+    }
+    const timeout = setTimeout(fitAll, INITIAL_LOCATION_TIMEOUT_MS);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        if (settled || !map) return;
+        clearTimeout(timeout);
+        const point = { lat: position.coords.latitude, lng: position.coords.longitude };
+        const { restaurants: pins, destination: dest } = latest.current;
+        const outside =
+          dest?.lat != null &&
+          dest?.lng != null &&
+          distanceMeters(point, { lat: dest.lat, lng: dest.lng }) > DESTINATION_BIAS_RADIUS_METERS;
+        const radius = outside ? null : nearestRadiusMeters(point, pins, INITIAL_NEARBY_COUNT);
+        if (radius == null || !map.getProjection()) {
+          fitAll();
+          return;
+        }
+        settled = true;
+        fitAroundPoint(map, point, radius, null);
+        latest.current.onNearby(point);
+      },
+      () => {
+        clearTimeout(timeout);
+        fitAll();
+      },
+      // A recent cached fix is fine for the opening view and comes back much faster.
+      { enableHighAccuracy: false, maximumAge: 120_000, timeout: INITIAL_LOCATION_TIMEOUT_MS }
+    );
   }, [map, skip, hasData]);
   return null;
 }
@@ -534,7 +604,7 @@ export function animateFocusOnRestaurant(
 
 // The Maps JS API has no synchronous "what zoom would fitBounds pick" query -- this
 // hand-rolls the standard Mercator-projection formula (the well-known getBoundsZoomLevel
-// approach) so bounds-fitting camera moves (FitToFilter, FitToAllOnLoad, ResetViewButton)
+// approach) so bounds-fitting camera moves (FitToFilter, InitialView, ResetViewButton)
 // can animate through animateCameraTo like every other camera move here, instead of
 // fitBounds's own instant jump.
 function latRad(lat: number) {
@@ -789,7 +859,7 @@ function fitAroundPoint(
 }
 
 // Resets the camera to fit every currently loaded pin in view -- same fitBounds
-// approach as FitToAllOnLoad/FitToFilter above, rather than recentering on the
+// approach as InitialView's fallback/FitToFilter above, rather than recentering on the
 // destination's own coordinates. Falls back to the destination's center/zoom only
 // when there are no geo-tagged restaurants to fit bounds to yet.
 function ResetViewButton({
@@ -871,6 +941,12 @@ export function MapView({
   const handleLocated = useCallback((position: { lat: number; lng: number }) => {
     setUserLocation(position);
     setLocateMode("centred");
+  }, []);
+  // The opening view already did locate's "nearby" step, so the button starts there
+  // (red target): one tap returns to free roam, same as after tapping through manually.
+  const handleInitialNearby = useCallback((position: { lat: number; lng: number }) => {
+    setUserLocation(position);
+    setLocateMode("nearby");
   }, []);
   const handleLocateInteract = useCallback(() => setLocateMode("free"), []);
   const handleLocateOutOfArea = useCallback(() => {
@@ -1002,7 +1078,12 @@ export function MapView({
           <DoubleTapDragZoom />
           <DeactivateLocateOnDrag active={locateActive} onInteract={handleLocateInteract} />
           <FitToFilter active={filtersActive} restaurants={geoTagged} />
-          <FitToAllOnLoad restaurants={geoTagged} skip={filtersActive || Boolean(focusPlaceId)} />
+          <InitialView
+            restaurants={geoTagged}
+            destination={activeDestination}
+            skip={filtersActive || Boolean(focusPlaceId)}
+            onNearby={handleInitialNearby}
+          />
           {activeDestination && <RecenterOnDestinationChange destination={activeDestination} />}
           <PanToSelectedRestaurant
             restaurant={selectedRestaurant}
