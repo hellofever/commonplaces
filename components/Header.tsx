@@ -93,14 +93,18 @@ export function Header({ onAdd }: { onAdd: () => void }) {
   }
 
   return (
-    // On the map view the header floats over the map (absolute, so the map runs
-    // underneath and shows through the 70% background + blur); other views keep it
-    // sticky at 90%, since list/sheet content scrolls under it.
+    // On the map view the header floats over the map, which runs underneath and shows
+    // through the 70% background + blur; other views keep it sticky at 90%, since
+    // list/sheet content scrolls under it. `fixed` (not `absolute`) on purpose: iOS 26
+    // Safari puts its own frosted "glass" over the status bar unless it finds a fixed
+    // element at the top of the page -- with one, it tints the status bar from that
+    // element instead (the app's full-screen fixed loading overlay showed the same
+    // thing: no OS blur while it was up).
     <header
       ref={headerRef}
       className={`${
         view === "map"
-          ? "absolute inset-x-0 bg-white/70 dark:bg-black/70"
+          ? "fixed inset-x-0 bg-white/70 dark:bg-black/70"
           : "sticky bg-white/90 dark:bg-black/90"
       } top-0 z-20 border-b border-black/10 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 backdrop-blur dark:border-white/10`}
     >
