@@ -81,9 +81,12 @@ export function RestaurantCardContent({
               onClick={onLocate}
               disabled={locateActive}
               aria-label="Locate on map"
-              className={`${headerButtonClass} disabled:opacity-40`}
+              aria-pressed={locateActive}
+              // Centred on this place: shown in the active red (like the favourite star
+              // and the map's own locate button), still non-interactive until the map moves.
+              className={`${headerButtonClass} ${locateActive ? "!text-red-500" : ""}`}
             >
-              <GpsFix size={headerIconSize} weight="bold" />
+              <GpsFix size={headerIconSize} weight={locateActive ? "fill" : "bold"} />
             </button>
           )}
           {showActions && (
@@ -156,24 +159,27 @@ export function RestaurantCardContent({
       </div>
 
       {showActions && (
-        <div className="flex gap-1.5">
+        <div className="flex items-center gap-2">
+          {/* Same as the detail sheet's actions: red pill primary (same classes as its
+              "Open in Google Maps") and a 48px bordered circle like its edit button. */}
           {mapsUrl && (
             <a
               href={mapsUrl}
               target="_blank"
               rel="noreferrer"
-              className="flex flex-1 flex-col items-center justify-center gap-1 rounded-lg border border-black/10 py-1.5 dark:border-white/10"
+              className="flex flex-1 items-center justify-center gap-2 rounded-full bg-red-500 h-12 text-center font-heading font-bold text-sm text-white"
             >
               <MapPin size={16} weight="bold" />
-              <span className="text-[11px] font-medium">Google Maps</span>
+              Google Maps
             </a>
           )}
           <button
+            type="button"
             onClick={() => openDetail(restaurant)}
-            className="flex flex-1 flex-col items-center justify-center gap-1 rounded-lg border border-black/10 py-1.5 dark:border-white/10"
+            aria-label="More details"
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-black/10 dark:border-white/10"
           >
             <DotsThree size={16} weight="bold" />
-            <span className="text-[11px] font-medium">More</span>
           </button>
         </div>
       )}

@@ -56,7 +56,9 @@ export function SearchField({
             type="button"
             onClick={() => onRemoveChip(chip.kind, chip.id)}
             aria-label={`Remove ${chip.name} filter`}
-            className="rounded-full p-0.5 text-black/50 hover:text-black/80 dark:text-white/50 dark:hover:text-white/80"
+            // Icon stays small; the invisible ::after grows the tap area to 48px (vertically
+            // it's clipped by the search field's own height, which scrolls horizontally).
+            className="relative rounded-full p-0.5 text-black/50 after:absolute after:-inset-[17px] after:content-[''] hover:text-black/80 dark:text-white/50 dark:hover:text-white/80"
           >
             <X size={10} weight="bold" />
           </button>
@@ -274,9 +276,9 @@ export function MapSearchExpand() {
               <button
                 onClick={close}
                 aria-label="Close search"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-black/10 text-black/60 dark:border-white/10 dark:text-white/60"
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-black/10 text-black/60 dark:border-white/10 dark:text-white/60"
               >
-                <ArrowLeft size={18} />
+                <ArrowLeft size={20} />
               </button>
               <SearchField
                 autoFocus
@@ -293,7 +295,7 @@ export function MapSearchExpand() {
               <div className="border-t border-black/10 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] dark:border-white/10">
                 <button
                   onClick={close}
-                  className="w-full rounded-full bg-red-500 px-4 py-3 font-heading font-bold text-sm text-white"
+                  className="h-12 w-full rounded-full bg-red-500 px-4 font-heading font-bold text-sm text-white"
                 >
                   Search
                 </button>

@@ -3,10 +3,10 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { APIProvider, Map, AdvancedMarker, useMap, useAdvancedMarkerRef } from "@vis.gl/react-google-maps";
 import { MarkerClusterer, type Cluster, type Renderer } from "@googlemaps/markerclusterer";
-import { Compass, Funnel, GpsFix, Warning } from "@phosphor-icons/react";
+import { Compass, Funnel, GpsFix, Target, Warning } from "@phosphor-icons/react";
 import { PHOSPHOR_ICON_MAP, tagIcon, tagMapColor } from "@/lib/tags";
 import { useClusteringEnabled } from "@/lib/preferences";
-import { DESTINATION_BIAS_RADIUS_METERS, distanceMeters } from "@/lib/geo";
+import { DESTINATION_BIAS_RADIUS_METERS, distanceMeters, nearestRadiusMeters } from "@/lib/geo";
 import { useRestaurantUI } from "./AppShell";
 import { MapControlsDrawer } from "./MapControlsDrawer";
 import { MapBottomCard } from "./MapBottomCard";
@@ -614,35 +614,52 @@ function DeactivateLocateOnDrag({ active, onInteract }: { active: boolean; onInt
   return null;
 }
 
-// Centers the map on the browser's geolocation result. Kept as its own component (not
-// inline in MapView) since it needs useMap() -- same reason MapExpandButton is split
-// out above it. The located coordinates are reported up to MapView (rather than kept
-// local) so the same point can also render as a marker inside <Map>. First press pans
-// at whatever zoom the map is already at (take me to my position); a second press
-// while still centered there (`active` true, i.e. the user hasn't panned away since)
-// zooms in to FOCUS_ZOOM instead, matching the two-stage behavior of Google Maps' own
-// locate button. `active` (lifted to MapView, not local state) also drives this
-// button's red icon and the "you are here" marker's pulse, so the two stay in sync --
-// see DeactivateLocateOnDrag above (panning away) and MapView's isActive effect
-// (leaving the Map tab) for what resets them.
+// Locate-me button: a three-step cycle on top of free roam.
+//   free    -> tap: get the browser's position, pan there at the current zoom ("centred",
+//              red filled crosshair).
+//   centred -> tap: zoom out until at least NEARBY_COUNT of the currently shown pins (this
+//              destination, current filters) are in view, with the user kept in the middle
+//              of the visible area ("nearby", red target icon).
+//   nearby  -> tap: back to free roam; the camera stays where it is.
+// Dragging the map from any state drops back to free roam (DeactivateLocateOnDrag above);
+// zooming doesn't. One location fix per first tap, no continuous tracking -- "nearby"
+// reuses the position from "centred". The mode lives in MapView (not here) because it
+// also drives the "you are here" dot's pulse and is shared by the mobile and desktop
+// copies of this button.
+export type LocateMode = "free" | "centred" | "nearby";
+const NEARBY_COUNT = 10;
+
 function LocateMeButton({
-  active,
+  mode,
   disabled,
   destination,
+  userLocation,
+  restaurants,
+  cardRef,
   onLocated,
+  onModeChange,
   onOutOfArea,
+  onMessage,
 }: {
-  active: boolean;
+  mode: LocateMode;
   disabled: boolean;
   destination: Destination | null;
+  userLocation: { lat: number; lng: number } | null;
+  restaurants: GeoRestaurant[];
+  cardRef: RefObject<HTMLDivElement | null>;
   onLocated: (position: { lat: number; lng: number }) => void;
+  onModeChange: (mode: LocateMode) => void;
   onOutOfArea: () => void;
+  onMessage: (message: string) => void;
 }) {
   const map = useMap();
   const [locating, setLocating] = useState(false);
 
-  function handleClick() {
-    if (!navigator.geolocation) return;
+  function locate() {
+    if (!navigator.geolocation) {
+      onMessage("Location isn't available in this browser");
+      return;
+    }
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       (position) => {
@@ -659,28 +676,116 @@ function LocateMeButton({
           onOutOfArea();
           return;
         }
-        if (map) animateCameraTo(map, { ...point, zoom: active ? FOCUS_ZOOM : map.getZoom() ?? FOCUS_ZOOM });
+        if (map) animateCameraTo(map, { ...point, zoom: map.getZoom() ?? FOCUS_ZOOM });
         onLocated(point);
       },
-      () => setLocating(false),
+      (error) => {
+        setLocating(false);
+        onMessage(
+          error.code === error.PERMISSION_DENIED ? "Location access is off" : "Couldn't get your location"
+        );
+      },
       { enableHighAccuracy: true, timeout: 10_000 }
     );
   }
+
+  function showNearby() {
+    if (!map || !userLocation) return;
+    const radius = nearestRadiusMeters(userLocation, restaurants, NEARBY_COUNT);
+    if (radius == null) {
+      onMessage("No places nearby");
+      return;
+    }
+    fitAroundPoint(map, userLocation, radius, cardRef.current);
+    onModeChange("nearby");
+  }
+
+  function handleClick() {
+    if (mode === "free") locate();
+    else if (mode === "centred") showNearby();
+    else onModeChange("free");
+  }
+
+  const label =
+    mode === "free" ? "Center on my location" : mode === "centred" ? "Show places near me" : "Stop following my location";
 
   return (
     <button
       onClick={handleClick}
       disabled={locating || disabled}
-      aria-label="Center on my location"
+      aria-label={label}
       className={`flex h-12 w-12 items-center justify-center rounded-full shadow backdrop-blur disabled:opacity-60 ${
-        active
+        mode !== "free"
           ? "bg-white/90 text-red-500 dark:bg-black/80 dark:text-red-500"
           : "bg-white/90 text-black/70 dark:bg-black/80 dark:text-white/70"
       }`}
     >
-      <GpsFix size={22} weight={active ? "fill" : "bold"} className={locating ? "animate-pulse" : undefined} />
+      {mode === "nearby" ? (
+        <Target size={22} weight="bold" />
+      ) : (
+        <GpsFix
+          size={22}
+          weight={mode === "centred" ? "fill" : "bold"}
+          className={locating ? "animate-pulse" : undefined}
+        />
+      )}
     </button>
   );
+}
+
+// Animates to the zoom where a circle of `radiusMeters` around `point` fits the map's
+// *visible* area -- the map runs under the floating header and the bottom card/buttons,
+// so those edges are padded out -- with `point` centred in that visible area (not the
+// map div's own centre). Capped at FOCUS_ZOOM so a tight cluster doesn't zoom in past
+// what locate-me's first tap would show.
+function fitAroundPoint(
+  map: google.maps.Map,
+  point: { lat: number; lng: number },
+  radiusMeters: number,
+  card: HTMLElement | null
+) {
+  const proj = map.getProjection();
+  const div = map.getDiv();
+  if (!proj) return;
+  const mapRect = div.getBoundingClientRect();
+  const desktop = window.matchMedia("(min-width: 768px)").matches;
+  const headerH =
+    parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--header-h")) || 0;
+  const headerOverlap = Math.max(0, headerH - mapRect.top);
+  const cardRect = card?.getBoundingClientRect();
+  const cardOverlap = cardRect && cardRect.height > 0 ? Math.max(0, mapRect.bottom - cardRect.top) : 0;
+  // Top: header, plus the desktop destination/filters row (16px gap + 48px buttons).
+  // Bottom: the card if open, plus the corner buttons. Sides: clear the 48px buttons.
+  const pad = {
+    top: headerOverlap + (desktop ? 80 : 24),
+    bottom: cardOverlap + 80,
+    left: 64,
+    right: 64,
+  };
+  const width = div.clientWidth - pad.left - pad.right;
+  const height = div.clientHeight - pad.top - pad.bottom;
+  if (width <= 0 || height <= 0) return;
+
+  const latDelta = radiusMeters / 111_320;
+  const lngDelta = radiusMeters / (111_320 * Math.cos((point.lat * Math.PI) / 180));
+  const bounds = new google.maps.LatLngBounds(
+    { lat: point.lat - latDelta, lng: point.lng - lngDelta },
+    { lat: point.lat + latDelta, lng: point.lng + lngDelta }
+  );
+  const zoom = Math.min(getBoundsZoom(bounds, { width, height }), FOCUS_ZOOM);
+
+  // Shift the camera so `point` lands in the middle of the padded area.
+  const world = proj.fromLatLngToPoint(new google.maps.LatLng(point.lat, point.lng));
+  if (!world) return;
+  const scale = 2 ** zoom;
+  const center = proj.fromPointToLatLng(
+    new google.maps.Point(
+      world.x - (pad.left - pad.right) / 2 / scale,
+      world.y - (pad.top - pad.bottom) / 2 / scale
+    )
+  );
+  if (!center) return;
+  animateCameraTo(map, { lat: center.lat(), lng: center.lng(), zoom });
 }
 
 // Resets the camera to fit every currently loaded pin in view -- same fitBounds
@@ -759,14 +864,15 @@ export function MapView({
   const mobileCardRef = useRef<HTMLDivElement | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number } | null>(null);
-  const [locateActive, setLocateActive] = useState(false);
+  const [locateMode, setLocateMode] = useState<LocateMode>("free");
+  const locateActive = locateMode !== "free";
   const [locateOutOfArea, setLocateOutOfArea] = useState(false);
   const [locateMessage, setLocateMessage] = useState<string | null>(null);
   const handleLocated = useCallback((position: { lat: number; lng: number }) => {
     setUserLocation(position);
-    setLocateActive(true);
+    setLocateMode("centred");
   }, []);
-  const handleLocateInteract = useCallback(() => setLocateActive(false), []);
+  const handleLocateInteract = useCallback(() => setLocateMode("free"), []);
   const handleLocateOutOfArea = useCallback(() => {
     setLocateOutOfArea(true);
     setLocateMessage("You are located outside this destination");
@@ -776,15 +882,17 @@ export function MapView({
   // dot stays put (see UserLocationMarker), it just stops pulsing and the button icon
   // stops being red until locate-me is pressed again.
   useEffect(() => {
-    if (!isActive) setLocateActive(false);
+    if (!isActive) setLocateMode("free");
   }, [isActive]);
 
   // The disabled "you're outside this destination" state is per-destination, not
   // permanent -- switching destinations (a plausible fix for the user's actual
   // location) re-enables the button so it gets a fresh check next click.
+  // Switching destination also recenters the map, so locate-me goes back to free roam.
   useEffect(() => {
     setLocateOutOfArea(false);
     setLocateMessage(null);
+    setLocateMode("free");
   }, [activeDestination?.id]);
 
   useEffect(() => {
@@ -798,7 +906,9 @@ export function MapView({
     : null;
 
   useEffect(() => {
-    if (focusedRestaurant) setSelectedId(focusedRestaurant.id);
+    if (!focusedRestaurant) return;
+    setSelectedId(focusedRestaurant.id);
+    setLocateMode("free");
   }, [focusedRestaurant]);
   const selectedRestaurant = selectedId
     ? (restaurants.find((r) => r.id === selectedId) ?? null)
@@ -831,7 +941,11 @@ export function MapView({
   );
   const geoTagged = useMemo(() => filtered.filter(isGeoTagged), [filtered]);
   const filtersActive = typeIds.length > 0 || tagIds.length > 0 || areaIds.length > 0;
-  const handleSelectMarker = useCallback((restaurant: Restaurant) => setSelectedId(restaurant.id), []);
+  // Tapping a pin pans the map to it, so locate-me drops back to free roam.
+  const handleSelectMarker = useCallback((restaurant: Restaurant) => {
+    setSelectedId(restaurant.id);
+    setLocateMode("free");
+  }, []);
 
   const apiKey = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
   if (!apiKey) {
@@ -853,7 +967,7 @@ export function MapView({
           nothing Google renders can ever escape above a sibling like Header. */}
       <div className="relative isolate min-h-0 flex-1">
         {restaurantsError && (
-          <div className="absolute inset-x-0 top-4 z-10 mx-auto flex w-fit items-center gap-3 rounded-full bg-white/95 px-4 py-2 text-sm text-black/70 shadow dark:bg-black/85 dark:text-white/70">
+          <div className="absolute inset-x-0 top-[calc(var(--header-h,0px)+1rem)] z-10 mx-auto flex w-fit items-center gap-3 rounded-full bg-white/95 px-4 py-2 text-sm text-black/70 shadow dark:bg-black/85 dark:text-white/70">
             Couldn’t load places.
             <button onClick={() => syncRestaurants()} className="font-medium underline">
               Retry
@@ -909,13 +1023,13 @@ export function MapView({
         {/* Desktop: destination switcher top-left (moved here from the header on the map
             view), filters top-right at the same size as the bottom-right buttons. Mobile
             keeps both where they were. */}
-        <div className="absolute left-4 top-4 z-20 hidden md:flex">
+        <div className="absolute left-4 top-[calc(var(--header-h,0px)+1rem)] z-20 hidden md:flex">
           <DestinationButton className="rounded-full bg-white/90 shadow backdrop-blur dark:bg-black/80" />
         </div>
         {/* Positioned by this outer div, not wrapperClassName: MapExpandButton's wrapper is
             always `relative` (for the active-filter dot), and `relative` beats `absolute`
             in the generated CSS, which would drop the button into normal flow below the map. */}
-        <div className="absolute right-4 top-4 z-20 hidden md:flex">
+        <div className="absolute right-4 top-[calc(var(--header-h,0px)+1rem)] z-20 hidden md:flex">
           <MapExpandButton
             open={drawerOpen}
             onToggle={() => setDrawerOpen((o) => !o)}
@@ -937,11 +1051,16 @@ export function MapView({
               </div>
             )}
             <LocateMeButton
-              active={locateActive}
+              mode={locateMode}
               disabled={locateOutOfArea}
               destination={activeDestination}
+              userLocation={userLocation}
+              restaurants={geoTagged}
+              cardRef={desktopCardRef}
               onLocated={handleLocated}
+              onModeChange={setLocateMode}
               onOutOfArea={handleLocateOutOfArea}
+              onMessage={setLocateMessage}
             />
           </div>
         </div>
@@ -977,11 +1096,16 @@ export function MapView({
                   </div>
                 )}
                 <LocateMeButton
-                  active={locateActive}
+                  mode={locateMode}
                   disabled={locateOutOfArea}
                   destination={activeDestination}
+                  userLocation={userLocation}
+                  restaurants={geoTagged}
+                  cardRef={mobileCardRef}
                   onLocated={handleLocated}
+                  onModeChange={setLocateMode}
                   onOutOfArea={handleLocateOutOfArea}
+                  onMessage={setLocateMessage}
                 />
               </div>
             </div>

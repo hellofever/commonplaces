@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import {
   CaretDown,
   Globe,
-  ImageSquare,
   MapPin,
   PencilSimple,
   Phone,
@@ -114,26 +113,31 @@ export function RestaurantDetailView({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <h2 className="min-w-0 flex-1 text-xl font-bold">{restaurant.name}</h2>
-        <button
-          type="button"
-          onClick={handleToggleFavourite}
-          disabled={toggling}
-          aria-label={favourite ? "Remove from favourites" : "Add to favourites"}
-          className={`flex h-12 w-12 shrink-0 items-center justify-center self-start disabled:opacity-50 ${
-            favourite ? "text-red-500" : "text-black/50 dark:text-white/50"
-          }`}
-        >
-          <Star size={24} weight={favourite ? "fill" : "bold"} />
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close"
-          className="flex h-12 w-12 shrink-0 items-center justify-center self-start text-black/50 dark:text-white/50"
-        >
-          <X size={24} weight="bold" />
-        </button>
+        <h2 className="min-w-0 flex-1 text-xl font-bold md:pr-16">{restaurant.name}</h2>
+        {/* Same sizing as the map card's header buttons (RestaurantCardContent): inline
+            48px / 24px icons with no gap on mobile; on desktop 32px / 20px icons pinned
+            16px from the sheet's top-right corner. */}
+        <div className="flex shrink-0 items-center self-start md:absolute md:right-4 md:top-4">
+          <button
+            type="button"
+            onClick={handleToggleFavourite}
+            disabled={toggling}
+            aria-label={favourite ? "Remove from favourites" : "Add to favourites"}
+            className={`flex h-12 w-12 shrink-0 items-center justify-center disabled:opacity-50 md:h-8 md:w-8 ${
+              favourite ? "text-red-500" : "text-black/50 dark:text-white/50"
+            }`}
+          >
+            <Star weight={favourite ? "fill" : "bold"} className="size-6 md:size-5" />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="flex h-12 w-12 shrink-0 items-center justify-center text-black/50 md:h-8 md:w-8 dark:text-white/50"
+          >
+            <X weight="bold" className="size-6 md:size-5" />
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
@@ -173,34 +177,33 @@ export function RestaurantDetailView({
         </div>
       )}
 
-      <div className="-mx-1 flex gap-2 overflow-x-auto px-1">
-        {photosLoading ? (
-          Array.from({ length: 3 }).map((_, i) => (
-            <div
-              key={i}
-              className="h-28 w-28 shrink-0 animate-pulse rounded-lg bg-black/5 dark:bg-white/10"
-            />
-          ))
-        ) : photos.length > 0 ? (
-          photos.map((photo) => (
-            <FadeImage
-              key={photo.id}
-              src={photo.url}
-              className="h-28 w-28 shrink-0 rounded-lg"
-              showSkeleton={false}
-              onError={() => {
-                fetchRestaurantPhotos(restaurant.id, { force: true })
-                  .then(setPhotos)
-                  .catch(() => {});
-              }}
-            />
-          ))
-        ) : (
-          <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-lg bg-black/5 dark:bg-white/10">
-            <ImageSquare size={28} weight="light" className="text-black/20 dark:text-white/20" />
-          </div>
-        )}
-      </div>
+      {/* Hidden entirely (no placeholder, no gap) once loading finds no photos. */}
+      {(photosLoading || photos.length > 0) && (
+        <div className="-mx-1 flex gap-2 overflow-x-auto px-1">
+          {photosLoading ? (
+            Array.from({ length: 3 }).map((_, i) => (
+              <div
+                key={i}
+                className="h-28 w-28 shrink-0 animate-pulse rounded-lg bg-black/5 dark:bg-white/10"
+              />
+            ))
+          ) : (
+            photos.map((photo) => (
+              <FadeImage
+                key={photo.id}
+                src={photo.url}
+                className="h-28 w-28 shrink-0 rounded-lg"
+                showSkeleton={false}
+                onError={() => {
+                  fetchRestaurantPhotos(restaurant.id, { force: true })
+                    .then(setPhotos)
+                    .catch(() => {});
+                }}
+              />
+            ))
+          )}
+        </div>
+      )}
 
       {(restaurant.address || restaurant.phone || websiteHref || restaurant.website) && (
         <>
@@ -301,7 +304,7 @@ export function RestaurantDetailView({
             href={mapsUrl}
             target="_blank"
             rel="noreferrer"
-            className="flex flex-1 items-center justify-center gap-2 rounded-full bg-red-500 py-2 text-center font-heading font-bold text-sm text-white"
+            className="flex flex-1 items-center justify-center gap-2 rounded-full bg-red-500 h-12 text-center font-heading font-bold text-sm text-white"
           >
             <MapPin size={16} weight="bold" />
             Open in Google Maps
@@ -311,7 +314,7 @@ export function RestaurantDetailView({
           type="button"
           onClick={onEdit}
           aria-label="Edit"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-black/10 dark:border-white/10"
+          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-black/10 dark:border-white/10"
         >
           <PencilSimple size={16} weight="bold" />
         </button>

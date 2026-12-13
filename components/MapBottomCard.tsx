@@ -72,7 +72,7 @@ export function MapBottomCard({
         ref={overlayRef}
         className="w-full animate-in slide-in-from-bottom-10 fade-in duration-200"
       >
-        <div className="rounded-t-2xl bg-white p-4 shadow-xl dark:bg-zinc-900">
+        <div className="rounded-t-2xl bg-white p-6 shadow-xl dark:bg-zinc-900">
           <RestaurantCardContent
             restaurant={restaurant}
             onClose={onClose}
@@ -87,7 +87,7 @@ export function MapBottomCard({
   return (
     <div
       ref={overlayRef}
-      className="absolute inset-x-4 bottom-4 z-10 mx-auto w-auto max-w-[520px] rounded-xl bg-white p-8 shadow-xl dark:bg-zinc-900"
+      className="absolute inset-x-4 bottom-4 z-10 mx-auto w-auto max-w-[520px] rounded-xl bg-white p-6 shadow-xl dark:bg-zinc-900"
     >
       <RestaurantCardContent
         restaurant={restaurant}

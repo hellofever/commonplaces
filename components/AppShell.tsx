@@ -163,6 +163,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
 function AuthenticatedShell({ children }: { children: React.ReactNode }) {
   const [sheet, setSheet] = useState<SheetState>(null);
+  const isAddSheet = sheet?.kind === "add" || sheet?.kind === "add-inline";
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -457,6 +458,12 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
         open={sheet !== null}
         onClose={() => setSheet(null)}
         paddingClassName={sheet?.kind === "detail" ? "p-5" : "px-5"}
+        // Add place on mobile is a tall sheet stopping 24px below the top safe area, so
+        // a sliver of the page shows above it; desktop keeps the centred dialog.
+        // Undefined falls back to BottomSheet's defaults.
+        heightClassName={
+          isAddSheet ? "h-[calc(100dvh-1.5rem-env(safe-area-inset-top))]! sm:h-fit!" : undefined
+        }
       >
         {sheet?.kind === "detail" && (
           <RestaurantDetailView

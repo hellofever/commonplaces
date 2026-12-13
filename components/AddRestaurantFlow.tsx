@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { X } from "@phosphor-icons/react";
 import { RestaurantForm } from "./RestaurantForm";
 import { useRestaurantUI } from "./AppShell";
 import { ModalHeader } from "./BottomSheet";
@@ -185,24 +186,44 @@ export function AddRestaurantFlow({
     );
   }
 
+  // Search step. Mobile (below sm): tall sheet (24px short of the top, see AppShell) with
+  // the field at its top and a close button beside it, no Search button -- the
+  // keyboard's Search/Return key submits -- then "add manually", then results, with a
+  // "Loading…" line in their place while a search runs. Desktop (sm+) keeps the dialog
+  // layout: title row, field + Search button, "add manually", then results.
   return (
     <div className="flex flex-col gap-3 py-5">
-      <ModalHeader title={<h2 className="text-lg">Add place</h2>} onClose={onClose} />
-      <form onSubmit={runSearch} className="flex gap-2">
-        <input
-          autoFocus
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search for a restaurant…"
-          className="flex-1 rounded-lg border border-black/10 px-3 py-2 text-sm dark:border-white/10 dark:bg-white/5"
-        />
+      <ModalHeader
+        title={<h2 className="text-lg">Add place</h2>}
+        onClose={onClose}
+        className="hidden sm:flex"
+      />
+      <div className="flex items-center gap-2">
+        <form onSubmit={runSearch} className="flex min-w-0 flex-1 gap-2">
+          <input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search for a restaurant…"
+            enterKeyHint="search"
+            className="min-w-0 flex-1 rounded-lg border border-black/10 px-3 py-2 text-sm dark:border-white/10 dark:bg-white/5"
+          />
+          <button
+            type="submit"
+            className="hidden rounded-lg bg-black px-4 py-2 text-sm text-white sm:block dark:bg-white dark:text-black"
+          >
+            {loading ? "…" : "Search"}
+          </button>
+        </form>
         <button
-          type="submit"
-          className="rounded-lg bg-black px-4 py-2 text-sm text-white dark:bg-white dark:text-black"
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="flex h-12 w-12 shrink-0 items-center justify-center text-black/50 sm:hidden dark:text-white/50"
         >
-          {loading ? "…" : "Search"}
+          <X size={24} weight="bold" />
         </button>
-      </form>
+      </div>
       <button
         onClick={addManually}
         className="w-fit text-sm text-black/60 underline dark:text-white/60"
@@ -210,8 +231,14 @@ export function AddRestaurantFlow({
         or add manually
       </button>
 
-      {step === "results" && (
-        <div className="flex flex-col gap-2">
+      {/* Placeholder for a loading animation -- target .add-place-loading to style it.
+          mt-7 on top of the column's 12px gap = 40px above loading/results on mobile. */}
+      {loading && (
+        <p className="add-place-loading max-sm:mt-7 text-sm text-black/60 sm:hidden dark:text-white/60">Loading…</p>
+      )}
+
+      {step === "results" && !(loading && results.length === 0) && (
+        <div className={`flex flex-col gap-2 max-sm:mt-7 ${loading ? "max-sm:hidden" : ""}`}>
           {searched && results.length === 0 && (
             <p className="text-sm text-black/60 dark:text-white/60">
               No matches — try a different search or add manually.

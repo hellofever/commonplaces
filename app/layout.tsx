@@ -44,7 +44,7 @@ export default function RootLayout({
       className={`${generalSans.variable} h-full antialiased`}
       suppressHydrationWarning
     >
-      <body className="flex h-full flex-col">
+      <body className="relative flex h-full flex-col">
         <ThemeProvider attribute="class" defaultTheme="system" enableSystem>
           <Suspense>
             <AppShell>{children}</AppShell>

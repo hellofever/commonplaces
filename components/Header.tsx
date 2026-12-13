@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { CaretDown, Gear, List as ListIcon, MapPin, Plus } from "@phosphor-icons/react";
@@ -9,7 +9,6 @@ import { Logo } from "./Logo";
 import { Settings } from "./Settings";
 import { MapSearchExpand, SearchField } from "./MapSearchExpand";
 import { DestinationPicker } from "./DestinationPicker";
-import { DestinationButton } from "./DestinationButton";
 import { useRestaurantUI } from "./AppShell";
 import { isViewName, type ViewName } from "@/lib/view";
 
@@ -48,6 +47,21 @@ export function Header({ onAdd }: { onAdd: () => void }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [destinationOpen, setDestinationOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const headerRef = useRef<HTMLElement>(null);
+
+  // Publishes the header's live height as --header-h, so map overlays can sit just
+  // below it now that the header floats over the map (height varies with breakpoint
+  // and the iPhone safe-area inset).
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const update = () => root.style.setProperty("--header-h", `${el.offsetHeight}px`);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   function handleSearch(value: string) {
     const params = new URLSearchParams(searchParams.toString());
@@ -79,13 +93,24 @@ export function Header({ onAdd }: { onAdd: () => void }) {
   }
 
   return (
-    <header className="sticky top-0 z-20 border-b border-black/10 bg-white/90 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 backdrop-blur dark:border-white/10 dark:bg-black/80">
+    // On the map view the header floats over the map (absolute, so the map runs
+    // underneath and shows through the 70% background + blur); other views keep it
+    // sticky at 90%, since list/sheet content scrolls under it.
+    <header
+      ref={headerRef}
+      className={`${
+        view === "map"
+          ? "absolute inset-x-0 bg-white/70 dark:bg-black/70"
+          : "sticky bg-white/90 dark:bg-black/90"
+      } top-0 z-20 border-b border-black/10 px-4 pt-[calc(0.75rem+env(safe-area-inset-top))] pb-3 backdrop-blur dark:border-white/10`}
+    >
       {/* Mobile */}
       <div className="flex items-center gap-3 md:hidden">
         <button
           onClick={() => setMenuOpen(true)}
           aria-label="Menu"
-          className="flex shrink-0 items-center gap-2 text-black/60 dark:text-white/60"
+          // 48px tall tap target; the negative margin keeps it from making the header taller.
+          className="-my-3 flex min-h-12 shrink-0 items-center gap-2 text-black/60 dark:text-white/60"
         >
           <ListIcon size={18} />
           <Logo className="size-6 shrink-0" />
@@ -106,10 +131,8 @@ export function Header({ onAdd }: { onAdd: () => void }) {
       <div className="hidden md:grid md:grid-cols-[1fr_auto_1fr] md:items-center md:gap-3">
         <div className="flex items-center gap-4">
           <Logo className="size-6 shrink-0" />
-          {/* On the map view this floats over the map's top-left corner instead (MapView). */}
-          {view !== "map" && (
-            <DestinationButton className="rounded-lg border border-black/10 dark:border-white/10" />
-          )}
+          {/* Desktop destination switching lives only on the map view, floating over the
+              map's top-left corner (MapView); List/Sheet don't show it for now. */}
           <nav className="flex items-center gap-1 text-sm">
             {TABS.map((tab) => {
               const active = view === tab.view;
