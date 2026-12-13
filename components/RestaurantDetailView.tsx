@@ -6,7 +6,6 @@ import {
   Globe,
   ImageSquare,
   MapPin,
-  NavigationArrow,
   PencilSimple,
   Phone,
   Star,
@@ -14,6 +13,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { PHOSPHOR_ICON_MAP, tagColor, tagIcon } from "@/lib/tags";
+import { googleMapsPlaceUrl } from "@/lib/googleMaps";
 import { setFavourite } from "@/lib/restaurants";
 import { fetchRestaurantPhotos } from "@/lib/photos";
 import { useRestaurantUI } from "./AppShell";
@@ -65,10 +65,7 @@ export function RestaurantDetailView({
   onEdit: () => void;
   onClose: () => void;
 }) {
-  const directionsUrl =
-    restaurant.lat != null && restaurant.lng != null
-      ? `https://www.google.com/maps/dir/?api=1&destination=${restaurant.lat},${restaurant.lng}`
-      : null;
+  const mapsUrl = googleMapsPlaceUrl(restaurant);
   // Only link out to http(s) URLs -- website is freeform user text (form or Sheet
   // paste), so anything else (e.g. a javascript: URL) renders as plain text instead.
   const websiteHref =
@@ -299,15 +296,15 @@ export function RestaurantDetailView({
         </>
       )}
       <div className="mt-2 flex items-center gap-2">
-        {directionsUrl && (
+        {mapsUrl && (
           <a
-            href={directionsUrl}
+            href={mapsUrl}
             target="_blank"
             rel="noreferrer"
             className="flex flex-1 items-center justify-center gap-2 rounded-full bg-red-500 py-2 text-center font-heading text-sm uppercase text-white"
           >
-            <NavigationArrow size={16} weight="bold" />
-            Get directions
+            <MapPin size={16} weight="bold" />
+            Open in Google Maps
           </a>
         )}
         <button

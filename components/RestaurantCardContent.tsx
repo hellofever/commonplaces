@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import {
-  NavigationArrow,
   DotsThree,
   GpsFix,
   MapPin,
@@ -12,6 +11,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { PHOSPHOR_ICON_MAP, tagColor, tagIcon } from "@/lib/tags";
+import { googleMapsPlaceUrl } from "@/lib/googleMaps";
 import { getOpenStatus } from "@/lib/hours";
 import { setFavourite } from "@/lib/restaurants";
 import { useRestaurantUI } from "./AppShell";
@@ -37,10 +37,7 @@ export function RestaurantCardContent({
   const [favourite, setFavouriteState] = useState(restaurant.is_favourite);
   const [toggling, setToggling] = useState(false);
 
-  const directionsUrl =
-    restaurant.lat != null && restaurant.lng != null
-      ? `https://www.google.com/maps/dir/?api=1&destination=${restaurant.lat},${restaurant.lng}`
-      : null;
+  const mapsUrl = googleMapsPlaceUrl(restaurant);
 
   async function handleToggleFavourite() {
     const next = !favourite;
@@ -160,15 +157,15 @@ export function RestaurantCardContent({
 
       {showActions && (
         <div className="flex gap-1.5">
-          {directionsUrl && (
+          {mapsUrl && (
             <a
-              href={directionsUrl}
+              href={mapsUrl}
               target="_blank"
               rel="noreferrer"
               className="flex flex-1 flex-col items-center justify-center gap-1 rounded-lg border border-black/10 py-1.5 dark:border-white/10"
             >
-              <NavigationArrow size={16} weight="bold" />
-              <span className="text-[11px] font-medium">Directions</span>
+              <MapPin size={16} weight="bold" />
+              <span className="text-[11px] font-medium">Google Maps</span>
             </a>
           )}
           <button
