@@ -2,7 +2,6 @@
 
 import { useEffect, useState, type RefObject } from "react";
 import { useMap } from "@vis.gl/react-google-maps";
-import { X } from "@phosphor-icons/react";
 import { RestaurantCardContent } from "./RestaurantCardContent";
 import { animateFocusOnRestaurant } from "./MapView";
 import type { Restaurant } from "@/lib/types";
@@ -90,16 +89,6 @@ export function MapBottomCard({
       ref={overlayRef}
       className="absolute inset-x-4 bottom-4 z-10 mx-auto w-auto max-w-[520px] rounded-xl bg-white p-8 shadow-xl dark:bg-zinc-900"
     >
-      {onClose && (
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close"
-          className="absolute right-4 top-4 flex h-8 w-8 shrink-0 items-center justify-center text-black/50 dark:text-white/50"
-        >
-          <X size={20} weight="bold" />
-        </button>
-      )}
       <RestaurantCardContent
         restaurant={restaurant}
         onClose={onClose}

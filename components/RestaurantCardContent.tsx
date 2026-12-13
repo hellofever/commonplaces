@@ -57,26 +57,61 @@ export function RestaurantCardContent({
     }
   }
 
+  const isCorner = closeButtonPosition === "corner";
+  const headerButtonClass = `flex shrink-0 items-center justify-center text-black/50 dark:text-white/50 ${
+    isCorner ? "h-8 w-8" : "h-12 w-12"
+  }`;
+  const headerIconSize = isCorner ? 20 : 24;
+
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <h3
           className={`min-w-0 flex-1 text-xl font-semibold ${
-            closeButtonPosition === "corner" ? "pr-8" : ""
+            isCorner ? (onLocate ? "pr-24" : "pr-16") : ""
           }`}
         >
           {restaurant.name}
         </h3>
-        {onClose && closeButtonPosition === "inline" && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="flex h-12 w-12 shrink-0 items-center justify-center self-start text-black/50 dark:text-white/50"
-          >
-            <X size={24} weight="bold" />
-          </button>
-        )}
+        <div
+          className={`flex shrink-0 items-center ${
+            isCorner ? "absolute right-4 top-4" : "self-start"
+          }`}
+        >
+          {onLocate && (
+            <button
+              type="button"
+              onClick={onLocate}
+              disabled={locateActive}
+              aria-label="Locate on map"
+              className={`${headerButtonClass} disabled:opacity-40`}
+            >
+              <GpsFix size={headerIconSize} weight="bold" />
+            </button>
+          )}
+          {showActions && (
+            <button
+              type="button"
+              onClick={() => handleToggleFavourite()}
+              disabled={toggling}
+              aria-label={favourite ? "Remove from favourites" : "Add to favourites"}
+              aria-pressed={favourite}
+              className={`${headerButtonClass} ${favourite ? "!text-red-500" : ""}`}
+            >
+              <Star size={headerIconSize} weight={favourite ? "fill" : "bold"} />
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className={headerButtonClass}
+            >
+              <X size={headerIconSize} weight="bold" />
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-1">
@@ -125,28 +160,6 @@ export function RestaurantCardContent({
 
       {showActions && (
         <div className="flex gap-1.5">
-          <button
-            onClick={() => handleToggleFavourite()}
-            disabled={toggling}
-            aria-label={favourite ? "Remove from favourites" : "Add to favourites"}
-            className={`flex flex-1 flex-col items-center justify-center gap-1 rounded-lg border border-black/10 py-1.5 disabled:opacity-50 dark:border-white/10 ${
-              favourite ? "text-red-500 dark:text-red-500" : ""
-            }`}
-          >
-            <Star size={16} weight={favourite ? "fill" : "bold"} />
-            <span className="text-[11px] font-medium">Favourite</span>
-          </button>
-          {onLocate && (
-            <button
-              onClick={onLocate}
-              className={`flex flex-1 flex-col items-center justify-center gap-1 rounded-lg border border-black/10 py-1.5 dark:border-white/10 ${
-                locateActive ? "text-red-500 dark:text-red-500" : ""
-              }`}
-            >
-              <GpsFix size={16} weight={locateActive ? "fill" : "bold"} />
-              <span className="text-[11px] font-medium">Locate</span>
-            </button>
-          )}
           {directionsUrl && (
             <a
               href={directionsUrl}
