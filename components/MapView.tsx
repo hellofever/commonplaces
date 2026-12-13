@@ -10,6 +10,7 @@ import { DESTINATION_BIAS_RADIUS_METERS, distanceMeters } from "@/lib/geo";
 import { useRestaurantUI } from "./AppShell";
 import { MapControlsDrawer } from "./MapControlsDrawer";
 import { MapBottomCard } from "./MapBottomCard";
+import { DoubleTapDragZoom } from "./DoubleTapDragZoom";
 import { matchesFilters } from "./ListFilters";
 import type { Restaurant } from "@/lib/types";
 import type { Destination } from "@/lib/destinations";
@@ -883,6 +884,7 @@ export function MapView({
           onClick={() => setSelectedId(null)}
         >
           <RestoreCameraOnShow active={isActive} />
+          <DoubleTapDragZoom />
           <DeactivateLocateOnDrag active={locateActive} onInteract={handleLocateInteract} />
           <FitToFilter active={filtersActive} restaurants={geoTagged} />
           <FitToAllOnLoad restaurants={geoTagged} skip={filtersActive || Boolean(focusPlaceId)} />
