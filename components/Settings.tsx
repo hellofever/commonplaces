@@ -13,7 +13,7 @@ type Category = "general" | "destination" | "tags" | "map";
 const CATEGORIES: { id: Category; label: string; icon: typeof Gear }[] = [
   { id: "general", label: "General", icon: Gear },
   { id: "destination", label: "Destination", icon: MapPin },
-  { id: "tags", label: "Tag Manager", icon: Tag },
+  { id: "tags", label: "Tag manager", icon: Tag },
   { id: "map", label: "Map", icon: MapTrifold },
 ];
 

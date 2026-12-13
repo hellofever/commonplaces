@@ -64,7 +64,7 @@ export function RestaurantCardContent({
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <h3
-          className={`min-w-0 flex-1 text-xl font-semibold ${
+          className={`min-w-0 flex-1 text-xl font-bold ${
             isCorner ? (onLocate ? "pr-24" : "pr-16") : ""
           }`}
         >

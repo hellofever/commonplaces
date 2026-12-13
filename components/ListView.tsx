@@ -107,7 +107,7 @@ function RestaurantRow({
         )}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-2">
-        <span className="font-heading block text-base uppercase leading-[1.2]">
+        <span className="font-heading font-bold block text-base leading-[1.2]">
           {r.is_favourite && (
             <Star size={16} weight="fill" className="mr-1 inline-block align-[-3px] text-red-500" />
           )}
@@ -157,7 +157,7 @@ function RestaurantCard({
         )}
       </div>
       <span className="flex flex-col gap-1 p-3">
-        <span className="font-heading line-clamp-1 text-sm uppercase leading-[1.2]">
+        <span className="font-heading font-bold line-clamp-1 text-sm leading-[1.2]">
           {r.is_favourite && (
             <Star size={14} weight="fill" className="mr-1 inline-block align-[-2px] text-red-500" />
           )}
@@ -345,7 +345,7 @@ export function ListView() {
         <p className="text-sm text-black/50 dark:text-white/50">There are no places added.</p>
         <button
           onClick={openAdd}
-          className="rounded-full bg-red-500 px-4 py-2 font-heading text-sm uppercase text-white"
+          className="rounded-full bg-red-500 px-4 py-2 font-heading font-bold text-sm text-white"
         >
           Add a place
         </button>
@@ -464,7 +464,7 @@ export function ListView() {
                   key={group.groupName}
                   className={displayMode === "card" ? "col-span-full flex flex-col gap-4" : "flex flex-col gap-8"}
                 >
-                  <h3 className="sticky top-0 z-10 flex items-center gap-2 bg-background px-1 pb-2 pt-2 text-2xl uppercase tracking-wide text-black dark:text-white">
+                  <h3 className="sticky top-0 z-10 flex items-center gap-2 bg-background px-1 pb-2 pt-2 text-2xl text-black dark:text-white">
                     {groupBy === "types" && group.tag && <GroupTagIcon tag={group.tag} />}
                     {group.groupName}
                   </h3>

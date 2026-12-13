@@ -293,7 +293,7 @@ export function RestaurantForm({
         <button
           type="submit"
           disabled={saving || photoUpload.uploading || !isReadyToSave}
-          className="w-full rounded-full bg-red-500 py-2.5 font-heading text-sm uppercase text-white disabled:opacity-50"
+          className="w-full rounded-full bg-red-500 py-2.5 font-heading font-bold text-sm text-white disabled:opacity-50"
         >
           {photoUpload.uploading ? "Uploading photos…" : saving ? "Saving…" : submitLabel}
         </button>

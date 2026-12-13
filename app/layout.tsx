@@ -13,12 +13,6 @@ const generalSans = localFont({
   variable: "--font-general-sans",
 });
 
-const clashDisplay = localFont({
-  src: "../public/fonts/ClashDisplay-Semibold.woff2",
-  variable: "--font-clash-display",
-  weight: "600",
-});
-
 export const metadata: Metadata = {
   title: "Commonplaces",
   description: "Our favourite restaurants, on a map.",
@@ -47,7 +41,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${generalSans.variable} ${clashDisplay.variable} h-full antialiased`}
+      className={`${generalSans.variable} h-full antialiased`}
       suppressHydrationWarning
     >
       <body className="flex h-full flex-col">

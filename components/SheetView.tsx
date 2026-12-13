@@ -641,7 +641,7 @@ export function SheetView() {
         <p className="text-sm text-black/50 dark:text-white/50">There are no places added.</p>
         <button
           onClick={() => openAddInline("", (saved) => patchRestaurantCache(saved))}
-          className="rounded-full bg-red-500 px-4 py-2 font-heading text-sm uppercase text-white"
+          className="rounded-full bg-red-500 px-4 py-2 font-heading font-bold text-sm text-white"
         >
           Add a place
         </button>

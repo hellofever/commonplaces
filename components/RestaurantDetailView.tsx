@@ -114,7 +114,7 @@ export function RestaurantDetailView({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <h2 className="min-w-0 flex-1 text-xl font-semibold">{restaurant.name}</h2>
+        <h2 className="min-w-0 flex-1 text-xl font-bold">{restaurant.name}</h2>
         <button
           type="button"
           onClick={handleToggleFavourite}
@@ -301,7 +301,7 @@ export function RestaurantDetailView({
             href={mapsUrl}
             target="_blank"
             rel="noreferrer"
-            className="flex flex-1 items-center justify-center gap-2 rounded-full bg-red-500 py-2 text-center font-heading text-sm uppercase text-white"
+            className="flex flex-1 items-center justify-center gap-2 rounded-full bg-red-500 py-2 text-center font-heading font-bold text-sm text-white"
           >
             <MapPin size={16} weight="bold" />
             Open in Google Maps

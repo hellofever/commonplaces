@@ -10,6 +10,7 @@ import { DESTINATION_BIAS_RADIUS_METERS, distanceMeters } from "@/lib/geo";
 import { useRestaurantUI } from "./AppShell";
 import { MapControlsDrawer } from "./MapControlsDrawer";
 import { MapBottomCard } from "./MapBottomCard";
+import { DestinationButton } from "./DestinationButton";
 import { DoubleTapDragZoom } from "./DoubleTapDragZoom";
 import { matchesFilters } from "./ListFilters";
 import type { Restaurant } from "@/lib/types";
@@ -905,14 +906,25 @@ export function MapView({
           />
           {userLocation && <UserLocationMarker position={userLocation} active={locateActive} />}
         </Map>
-        <MapExpandButton
-          open={drawerOpen}
-          onToggle={() => setDrawerOpen((o) => !o)}
-          hasActiveFilters={filtersActive}
-          size={18}
-          wrapperClassName="absolute left-4 top-4 z-20 hidden md:inline-flex"
-          buttonClassName="h-9 w-9"
-        />
+        {/* Desktop: destination switcher top-left (moved here from the header on the map
+            view), filters top-right at the same size as the bottom-right buttons. Mobile
+            keeps both where they were. */}
+        <div className="absolute left-4 top-4 z-20 hidden md:flex">
+          <DestinationButton className="rounded-full bg-white/90 shadow backdrop-blur dark:bg-black/80" />
+        </div>
+        {/* Positioned by this outer div, not wrapperClassName: MapExpandButton's wrapper is
+            always `relative` (for the active-filter dot), and `relative` beats `absolute`
+            in the generated CSS, which would drop the button into normal flow below the map. */}
+        <div className="absolute right-4 top-4 z-20 hidden md:flex">
+          <MapExpandButton
+            open={drawerOpen}
+            onToggle={() => setDrawerOpen((o) => !o)}
+            hasActiveFilters={filtersActive}
+            size={22}
+            wrapperClassName="inline-flex"
+            buttonClassName="h-12 w-12"
+          />
+        </div>
 
         {/* Desktop: independent corner buttons + centered card, unchanged. */}
         <div className="absolute bottom-4 right-4 z-20 hidden flex-col items-end gap-3 md:flex">

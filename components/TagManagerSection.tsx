@@ -141,7 +141,7 @@ export function TagManagerSection({
 
   return (
     <div className="flex flex-col gap-1.5">
-      <h3 className="px-2 text-xs tracking-wide text-black/40 uppercase dark:text-white/40">
+      <h3 className="px-2 text-xs text-black/40 dark:text-white/40">
         {label}
       </h3>
 

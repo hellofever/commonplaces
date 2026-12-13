@@ -59,9 +59,9 @@ searching Google Places (autofills address/phone/hours) or entering it manually.
   resolves to different shades per context (map pin 500, pill 300/700 light/dark) via
   CSS custom properties in `app/globals.css` — use `mapColorVar`/`tagColorVar`/
   `swatchColor`, don't hardcode hex.
-- **Fonts:** local `next/font/local` files in `public/fonts/` — General Sans (body,
-  `--font-general-sans`) and Clash Display (headings, `--font-clash-display`, used via
-  `font-heading`).
+- **Fonts:** local `next/font/local` files in `public/fonts/` — General Sans for everything
+  (`--font-general-sans`). Headings (h1–h6 and `font-heading`) use it in bold, sentence
+  case -- no uppercase.
 - **Icons:** `@phosphor-icons/react` — the icon library for the whole app. Import icons
   by name (e.g. `import { Star, Trash } from "@phosphor-icons/react"`) and set `weight`
   (`"regular"` | `"fill"` | `"bold"` etc.) rather than swapping components for

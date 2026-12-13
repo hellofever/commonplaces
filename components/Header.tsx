@@ -6,10 +6,10 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { CaretDown, Gear, List as ListIcon, MapPin, Plus } from "@phosphor-icons/react";
 import { BottomSheet, ModalHeader } from "./BottomSheet";
 import { Logo } from "./Logo";
-import { LogoSmall } from "./LogoSmall";
 import { Settings } from "./Settings";
 import { MapSearchExpand, SearchField } from "./MapSearchExpand";
 import { DestinationPicker } from "./DestinationPicker";
+import { DestinationButton } from "./DestinationButton";
 import { useRestaurantUI } from "./AppShell";
 import { isViewName, type ViewName } from "@/lib/view";
 
@@ -88,7 +88,7 @@ export function Header({ onAdd }: { onAdd: () => void }) {
           className="flex shrink-0 items-center gap-2 text-black/60 dark:text-white/60"
         >
           <ListIcon size={18} />
-          <LogoSmall className="h-4 w-auto" />
+          <Logo className="size-6 shrink-0" />
         </button>
         <div className="flex flex-1 justify-center">
           {view === "map" ? (
@@ -105,16 +105,11 @@ export function Header({ onAdd }: { onAdd: () => void }) {
           which drifts off-viewport-center whenever the two side groups' widths differ. */}
       <div className="hidden md:grid md:grid-cols-[1fr_auto_1fr] md:items-center md:gap-3">
         <div className="flex items-center gap-4">
-          <LogoSmall className="h-4 w-auto lg:hidden" />
-          <Logo className="hidden h-4 w-auto lg:block" />
-          <button
-            onClick={() => setDestinationOpen(true)}
-            className="flex h-9 items-center gap-1.5 rounded-lg border border-black/10 px-2.5 text-sm text-black/70 dark:border-white/10 dark:text-white/70"
-          >
-            <MapPin size={14} />
-            <span className="max-w-[9rem] truncate">{activeDestination?.name ?? "Destination"}</span>
-            <CaretDown size={12} weight="bold" className="opacity-60" />
-          </button>
+          <Logo className="size-6 shrink-0" />
+          {/* On the map view this floats over the map's top-left corner instead (MapView). */}
+          {view !== "map" && (
+            <DestinationButton className="rounded-lg border border-black/10 dark:border-white/10" />
+          )}
           <nav className="flex items-center gap-1 text-sm">
             {TABS.map((tab) => {
               const active = view === tab.view;
@@ -145,10 +140,10 @@ export function Header({ onAdd }: { onAdd: () => void }) {
         <div className="flex items-center justify-self-end gap-2">
           <button
             onClick={onAdd}
-            className="flex items-center gap-1.5 rounded-full bg-red-500 px-4 py-2 font-heading text-sm uppercase text-white"
+            className="flex items-center gap-1.5 rounded-full bg-red-500 px-4 py-2 font-heading font-bold text-sm text-white"
           >
             <Plus weight="bold" size={16} />
-            Add Place
+            Add place
           </button>
           <button
             onClick={() => setSettingsOpen(true)}
@@ -169,7 +164,7 @@ export function Header({ onAdd }: { onAdd: () => void }) {
         heightClassName="h-dvh! md:h-fit!"
       >
         <ModalHeader
-          title={<Logo className="h-[13px] w-auto" />}
+          title={<Logo className="size-6 shrink-0" />}
           onClose={() => setMenuOpen(false)}
           className="pt-[env(safe-area-inset-top)] md:pt-0"
         />
@@ -182,7 +177,7 @@ export function Header({ onAdd }: { onAdd: () => void }) {
                 href={tabHref(tab.view)}
                 replace
                 onClick={() => setMenuOpen(false)}
-                className={`flex min-h-14 items-center rounded-md px-3 font-heading text-xl font-semibold transition-colors ${
+                className={`flex min-h-14 items-center rounded-md px-3 font-heading text-xl font-bold transition-colors ${
                   active
                     ? "bg-black/[.04] text-black dark:bg-white/[.08] dark:text-white"
                     : "text-black/60 hover:bg-black/[.03] dark:text-white/60 dark:hover:bg-white/[.05]"
@@ -199,10 +194,10 @@ export function Header({ onAdd }: { onAdd: () => void }) {
               setMenuOpen(false);
               onAdd();
             }}
-            className="mb-2 flex items-center justify-center gap-1.5 rounded-full bg-red-500 px-4 py-3 font-heading text-sm uppercase text-white"
+            className="mb-2 flex items-center justify-center gap-1.5 rounded-full bg-red-500 px-4 py-3 font-heading font-bold text-sm text-white"
           >
             <Plus weight="bold" size={16} />
-            Add Place
+            Add place
           </button>
           <button
             onClick={() => {
