@@ -2,7 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { APIProvider, Map, AdvancedMarker, useMap, useAdvancedMarkerRef } from "@vis.gl/react-google-maps";
-import { MarkerClusterer, type Cluster, type Renderer } from "@googlemaps/markerclusterer";
+import { MarkerClusterer, SuperClusterAlgorithm, type Cluster, type Renderer } from "@googlemaps/markerclusterer";
 import { Compass, Funnel, GpsFix, Target, Warning } from "@phosphor-icons/react";
 import { PHOSPHOR_ICON_MAP, tagIcon, tagMapColor } from "@/lib/tags";
 import { useClusteringEnabled } from "@/lib/preferences";
@@ -22,6 +22,9 @@ import type { Destination } from "@/lib/destinations";
 // restaurant, e.g. after the user pans away) can re-run the same camera move as
 // a marker click, rather than a second hand-rolled zoom constant.
 export const FOCUS_ZOOM = 16;
+// supercluster stops clustering past its maxZoom (16 by default), so expansion zooms run
+// up to 17 -- markers sharing (almost) the same spot only separate there.
+const CLUSTER_MAX_ZOOM = 17;
 // Fixed recenter zoom on a destination switch -- a bit wider than a single-restaurant
 // focus so a whole city reads reasonably, though a country-sized destination (e.g.
 // "Mexico") will still look too zoomed-in at this level. Getting that right needs
@@ -324,17 +327,36 @@ const RestaurantMarker = memo(function RestaurantMarker({
 // vis.gl's <AdvancedMarker> only ever attaches once on mount; only the clusterer
 // changes visibility after that.
 
-// Flat neutral grey instead of the library's default blue/red-by-size scheme -- a
-// cluster pin means "N places near here," not a category, so it shouldn't borrow a
-// color that already means something specific on an individual pin (see tagMapColor).
-const CLUSTER_PIN_COLOR = "#52525b";
+// White (black in dark mode) with a logo-red count -- see .cluster-pin in globals.css.
+
+// Cluster bubble size steps up with the count, so bigger groups read as bigger at a
+// glance without any bubble dominating the map. Place pins are 32px; the smallest
+// cluster is a touch larger, each step adds 6px (and 1px of type), capped at 60px.
+const CLUSTER_SIZE_STEPS: { min: number; size: number; font: number }[] = [
+  { min: 50, size: 60, font: 20 },
+  { min: 25, size: 54, font: 19 },
+  { min: 10, size: 48, font: 18 },
+  { min: 5, size: 42, font: 17 },
+  { min: 0, size: 36, font: 16 },
+];
+
+function clusterSize(count: number) {
+  return CLUSTER_SIZE_STEPS.find((step) => count >= step.min)!;
+}
 
 const clusterRenderer: Renderer = {
   render(cluster) {
+    const { size, font } = clusterSize(cluster.count);
     const content = document.createElement("div");
     content.className =
-      "flex h-9 w-9 items-center justify-center rounded-full border-2 border-white text-xs font-bold text-white shadow";
-    content.style.background = CLUSTER_PIN_COLOR;
+      "cluster-pin flex items-center justify-center rounded-full border-2 font-bold shadow";
+    // Inline rather than Tailwind size classes: this element is built outside React, and
+    // the dev server's generated CSS doesn't reliably pick up new classes used only here.
+    content.style.width = `${size}px`;
+    content.style.height = `${size}px`;
+    content.style.fontSize = `${font}px`;
+    content.style.color = "#ff2139"; // Commonplaces logo red
+    content.style.lineHeight = "1";
     content.textContent = String(cluster.count);
     return new google.maps.marker.AdvancedMarkerElement({
       position: cluster.position,
@@ -344,15 +366,249 @@ const clusterRenderer: Renderer = {
   },
 };
 
-// The library's default onClusterClick just calls map.fitBounds(cluster.bounds) with no
-// padding, which can leave edge markers flush against the viewport edge right after
-// zooming in. Pad it out (same 32px asked for) and animate through this file's own
-// animateFitBounds instead of fitBounds' instant jump, so a cluster tap feels like every
-// other camera move here rather than a sudden cut.
-function handleClusterClick(_event: google.maps.MapMouseEvent, cluster: Cluster, map: google.maps.Map) {
-  if (!cluster.bounds) return;
-  animateFitBounds(map, cluster.bounds, { padding: 32 });
+// The default clustering algorithm, plus a way to ask it the one thing the library
+// doesn't expose: the zoom at which a given cluster breaks apart (supercluster's
+// getClusterExpansionZoom). transformCluster is where supercluster's own cluster id is
+// still in hand, so it's remembered against the Cluster object the click handler gets.
+class ExpandableSuperCluster extends SuperClusterAlgorithm {
+  private ids = new WeakMap<Cluster, number>();
+
+  protected transformCluster(
+    feature: Parameters<SuperClusterAlgorithm["transformCluster"]>[0],
+  ): Cluster {
+    const cluster = super.transformCluster(feature);
+    const props = feature.properties as {
+      cluster?: boolean;
+      cluster_id?: number;
+    };
+    if (props.cluster && props.cluster_id != null)
+      this.ids.set(cluster, props.cluster_id);
+    return cluster;
+  }
+
+  // The zoom at which every marker in this cluster shows on its own -- not just where the
+  // cluster first splits (which can still leave smaller clusters inside it). Walks down
+  // through any sub-clusters and takes the deepest split.
+  fullExpansionZoom(cluster: Cluster): number | null {
+    const id = this.ids.get(cluster);
+    return id == null ? null : this.expandFully(id);
+  }
+
+  private expandFully(id: number): number {
+    let zoom = this.superCluster.getClusterExpansionZoom(id);
+    for (const child of this.superCluster.getChildren(id)) {
+      const props = child.properties as {
+        cluster?: boolean;
+        cluster_id?: number;
+      };
+      if (props.cluster && props.cluster_id != null)
+        zoom = Math.max(zoom, this.expandFully(props.cluster_id));
+    }
+    return zoom;
+  }
 }
+
+// Tapping a cluster zooms in just far enough for every one of its markers to show
+// individually -- no further -- and ends with them centred in the visible area (clear of
+// the header and corner buttons). Never zooms out. Calls onDone when the camera lands.
+function zoomIntoCluster(
+  map: google.maps.Map,
+  cluster: Cluster,
+  algorithm: ExpandableSuperCluster,
+  onDone: () => void,
+  onNearEnd: () => void,
+) {
+  if (!cluster.bounds) {
+    onNearEnd();
+    onDone();
+    return;
+  }
+  const div = map.getDiv();
+  const pad = visibleMapPadding(map, null);
+  const width = div.clientWidth - pad.left - pad.right;
+  const height = div.clientHeight - pad.top - pad.bottom;
+  if (width <= 0 || height <= 0 || !map.getProjection()) {
+    animateFitBounds(map, cluster.bounds, { padding: 32 });
+    onNearEnd();
+    onDone();
+    return;
+  }
+  const current = map.getZoom() ?? DESTINATION_ZOOM;
+  const fitZoom = Math.min(
+    getBoundsZoom(cluster.bounds, { width, height }),
+    CLUSTER_MAX_ZOOM,
+  );
+  const expansion = Math.min(
+    algorithm.fullExpansionZoom(cluster) ?? fitZoom,
+    CLUSTER_MAX_ZOOM,
+  );
+  const zoom = Math.max(expansion, current);
+  const c = cluster.bounds.getCenter();
+  animateZoomAround(
+    map,
+    { lat: c.lat(), lng: c.lng() },
+    zoom,
+    pad,
+    onDone,
+    onNearEnd,
+    SPREAD_MS,
+  );
+}
+
+function easeInOutCubic(t: number) {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+// Zooms *around* `point` -- it stays where it is on screen as the map scales up around
+// it, the way a pinch-zoom on that spot feels -- while gliding it over to the middle of
+// the visible area by the end. A plain centre-to-centre tween (animateCameraTo) instead
+// slides the whole map sideways while zooming, so what you tapped drifts off under your
+// finger. Same rAF + moveCamera approach, eased in and out so it starts and lands softly.
+function animateZoomAround(
+  map: google.maps.Map,
+  point: { lat: number; lng: number },
+  targetZoom: number,
+  pad: { top: number; bottom: number; left: number; right: number },
+  onDone: () => void,
+  // Called once, `nearEndMs` before the camera lands (or on landing, if shorter).
+  onNearEnd?: () => void,
+  nearEndMs = 0,
+) {
+  let nearEndFired = false;
+  const fireNearEnd = () => {
+    if (nearEndFired) return;
+    nearEndFired = true;
+    onNearEnd?.();
+  };
+  const proj = map.getProjection();
+  const startCenter = map.getCenter();
+  const startZoom = map.getZoom();
+  if (!proj || !startCenter || startZoom === undefined) {
+    animateToVisibleCentre(map, point, targetZoom, pad);
+    fireNearEnd();
+    onDone();
+    return;
+  }
+  const p = proj.fromLatLngToPoint(
+    new google.maps.LatLng(point.lat, point.lng),
+  );
+  const c0 = proj.fromLatLngToPoint(startCenter);
+  if (!p || !c0) {
+    fireNearEnd();
+    onDone();
+    return;
+  }
+  // The point's on-screen offset from the map's centre, in px: where it is now, and
+  // where it should end up (the visible area's centre, shifted by uneven padding).
+  const startScale = 2 ** startZoom;
+  const from = { x: (p.x - c0.x) * startScale, y: (p.y - c0.y) * startScale };
+  const to = { x: -(pad.left - pad.right) / 2, y: -(pad.top - pad.bottom) / 2 };
+
+  const duration =
+    animationDurationFor(
+      map,
+      { lat: startCenter.lat(), lng: startCenter.lng(), zoom: startZoom },
+      { ...point, zoom: targetZoom },
+    ) * 1.25;
+  const startTime = performance.now();
+
+  function step(now: number) {
+    const elapsed = now - startTime;
+    const t = easeInOutCubic(Math.min(elapsed / duration, 1));
+    const zoom = startZoom! + (targetZoom - startZoom!) * t;
+    const scale = 2 ** zoom;
+    const ox = from.x + (to.x - from.x) * t;
+    const oy = from.y + (to.y - from.y) * t;
+    const center = proj!.fromPointToLatLng(
+      new google.maps.Point(p!.x - ox / scale, p!.y - oy / scale),
+    );
+    if (center) map.moveCamera({ center, zoom });
+    if (elapsed >= duration - nearEndMs) fireNearEnd();
+    if (t < 1) requestAnimationFrame(step);
+    else onDone();
+  }
+  requestAnimationFrame(step);
+}
+
+function toLatLng(
+  position:
+    | google.maps.LatLng
+    | google.maps.LatLngLiteral
+    | google.maps.LatLngAltitudeLiteral,
+) {
+  return position instanceof google.maps.LatLng
+    ? position
+    : new google.maps.LatLng(position.lat, position.lng);
+}
+
+// After a cluster tap lands, the clusterer swaps the cluster pin for the individual pins
+// in one go. This makes each of those pins start at the cluster's spot (small and
+// faded) and slide out to its real position, so you can see where they came from.
+// Only the pin's inner content element is transformed -- the marker's own anchor and
+// position are untouched, so taps land in the right place once it settles.
+const SPREAD_MS = 200;
+
+function hideMarkers(markers: google.maps.marker.AdvancedMarkerElement[]) {
+  for (const marker of markers) {
+    const el = marker.content as HTMLElement | null;
+    if (el) el.style.opacity = "0";
+  }
+}
+
+function revealMarkers(markers: google.maps.marker.AdvancedMarkerElement[]) {
+  for (const marker of markers) {
+    const el = marker.content as HTMLElement | null;
+    if (!el) continue;
+    el.style.transition = "";
+    el.style.transform = "";
+    el.style.opacity = "";
+  }
+}
+
+function spreadFromPoint(
+  map: google.maps.Map,
+  markers: google.maps.marker.AdvancedMarkerElement[],
+  from: google.maps.LatLng,
+) {
+  const proj = map.getProjection();
+  const zoom = map.getZoom();
+  const origin =
+    proj && zoom !== undefined ? proj.fromLatLngToPoint(from) : null;
+  if (!proj || zoom === undefined || !origin) {
+    revealMarkers(markers);
+    return;
+  }
+  const scale = 2 ** zoom;
+  for (const marker of markers) {
+    const el = marker.content as HTMLElement | null;
+    if (!el) continue;
+    const point =
+      marker.map && marker.position
+        ? proj.fromLatLngToPoint(toLatLng(marker.position))
+        : null;
+    if (!point) {
+      revealMarkers([marker]);
+      continue;
+    }
+    const dx = (origin.x - point.x) * scale;
+    const dy = (origin.y - point.y) * scale;
+    // Web Animations rather than a CSS transition: the clusterer has only just attached
+    // these pins, so the browser may not have styled them yet -- a transition needs a
+    // painted "before" state to animate from and silently skips without one, whereas
+    // explicit keyframes play from the cluster's spot either way.
+    el.style.transition = "";
+    el.style.transform = "";
+    el.style.opacity = "";
+    el.animate(
+      [
+        { transform: `translate(${dx}px, ${dy}px) scale(0.4)` },
+        { transform: "translate(0, 0) scale(1)" },
+      ],
+      { duration: SPREAD_MS, easing: "ease-out", fill: "backwards" },
+    );
+  }
+}
+
 function ClusteredMarkers({
   restaurants,
   selectedId,
@@ -378,13 +634,78 @@ function ClusteredMarkers({
 
   useEffect(() => {
     if (!map || !enabled) return;
-    const mc = new MarkerClusterer({ map, renderer: clusterRenderer, onClusterClick: handleClusterClick });
+    const algorithm = new ExpandableSuperCluster({});
+    // The tapped cluster, waiting for its pins to spread out once the camera lands.
+    let pending: {
+      markers: google.maps.marker.AdvancedMarkerElement[];
+      from: google.maps.LatLng;
+      landed: boolean;
+    } | null = null;
+
+    // Spread once the camera has landed and the clusterer is showing the pins
+    // individually -- whichever of the two happens last triggers it.
+    // On landing it waits if the pins aren't individual yet; on a re-cluster after
+    // landing it spreads whatever is shown (anything still grouped is just revealed).
+    function trySpread(afterRecluster: boolean) {
+      if (!map || !pending?.landed) return;
+      if (!afterRecluster && !pending.markers.every((m) => m.map)) return;
+      spreadFromPoint(map, pending.markers, pending.from);
+      pending = null;
+    }
+
+    const mc = new MarkerClusterer({
+      map,
+      algorithm,
+      renderer: clusterRenderer,
+      onClusterClick: (_event, cluster, clusterMap) => {
+        if (pending) revealMarkers(pending.markers);
+        const spread = {
+          markers:
+            cluster.markers as google.maps.marker.AdvancedMarkerElement[],
+          from: toLatLng(cluster.position),
+          landed: false,
+        };
+        pending = spread;
+        // The clusterer may swap in the individual pins partway through the zoom (on
+        // any "idle" between frames) -- keep them invisible until they can spread out.
+        hideMarkers(spread.markers);
+        zoomIntoCluster(
+          clusterMap,
+          cluster,
+          algorithm,
+          () => {
+            // Safety net: never leave pins hidden if the spread doesn't happen (e.g. some
+            // still grouped in a smaller cluster).
+            setTimeout(() => {
+              if (pending !== spread) return;
+              revealMarkers(spread.markers);
+              pending = null;
+            }, 1500);
+          },
+          // The spread overlaps the last SPREAD_MS of the zoom: re-cluster now (the zoom
+          // is close enough to its target to round to it) so the pins exist, then spread.
+          () => {
+            if (pending !== spread) return;
+            spread.landed = true;
+            mc.render();
+            trySpread(false);
+          },
+        );
+      },
+    });
     clustererRef.current = mc;
     // Seed it with whatever's already registered -- markers can attach their ref before
     // this effect runs (child effects commit before the parent's), so this isn't always
     // starting from empty.
     mc.addMarkers([...markersRef.current.values()]);
+    // Fires right after each re-cluster, before the browser paints.
+    const clusteringEnd = google.maps.event.addListener(
+      mc,
+      "clusteringend",
+      () => trySpread(true),
+    );
     return () => {
+      clusteringEnd.remove();
       mc.setMap(null);
       clustererRef.current = null;
     };
@@ -808,16 +1129,10 @@ function LocateMeButton({
 // so those edges are padded out -- with `point` centred in that visible area (not the
 // map div's own centre). Capped at FOCUS_ZOOM so a tight cluster doesn't zoom in past
 // what locate-me's first tap would show.
-function fitAroundPoint(
-  map: google.maps.Map,
-  point: { lat: number; lng: number },
-  radiusMeters: number,
-  card: HTMLElement | null
-) {
-  const proj = map.getProjection();
-  const div = map.getDiv();
-  if (!proj) return;
-  const mapRect = div.getBoundingClientRect();
+// Padding that keeps a camera fit inside the map's *visible* area -- the map runs under
+// the floating header and the bottom card/buttons, so those edges are padded out.
+function visibleMapPadding(map: google.maps.Map, card: HTMLElement | null) {
+  const mapRect = map.getDiv().getBoundingClientRect();
   const desktop = window.matchMedia("(min-width: 768px)").matches;
   const headerH =
     parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--header-h")) || 0;
@@ -826,26 +1141,27 @@ function fitAroundPoint(
   const cardOverlap = cardRect && cardRect.height > 0 ? Math.max(0, mapRect.bottom - cardRect.top) : 0;
   // Top: header, plus the desktop destination/filters row (16px gap + 48px buttons).
   // Bottom: the card if open, plus the corner buttons. Sides: clear the 48px buttons.
-  const pad = {
+  return {
     top: headerOverlap + (desktop ? 80 : 24),
     bottom: cardOverlap + 80,
     left: 64,
     right: 64,
   };
-  const width = div.clientWidth - pad.left - pad.right;
-  const height = div.clientHeight - pad.top - pad.bottom;
-  if (width <= 0 || height <= 0) return;
+}
 
-  const latDelta = radiusMeters / 111_320;
-  const lngDelta = radiusMeters / (111_320 * Math.cos((point.lat * Math.PI) / 180));
-  const bounds = new google.maps.LatLngBounds(
-    { lat: point.lat - latDelta, lng: point.lng - lngDelta },
-    { lat: point.lat + latDelta, lng: point.lng + lngDelta }
+// Animates so `point` lands in the middle of the padded (visible) area at `zoom`,
+// rather than in the middle of the map div itself.
+function animateToVisibleCentre(
+  map: google.maps.Map,
+  point: { lat: number; lng: number },
+  zoom: number,
+  pad: { top: number; bottom: number; left: number; right: number },
+) {
+  const proj = map.getProjection();
+  if (!proj) return;
+  const world = proj.fromLatLngToPoint(
+    new google.maps.LatLng(point.lat, point.lng),
   );
-  const zoom = Math.min(getBoundsZoom(bounds, { width, height }), FOCUS_ZOOM);
-
-  // Shift the camera so `point` lands in the middle of the padded area.
-  const world = proj.fromLatLngToPoint(new google.maps.LatLng(point.lat, point.lng));
   if (!world) return;
   const scale = 2 ** zoom;
   const center = proj.fromPointToLatLng(
@@ -856,6 +1172,33 @@ function fitAroundPoint(
   );
   if (!center) return;
   animateCameraTo(map, { lat: center.lat(), lng: center.lng(), zoom });
+}
+
+// Animates to the zoom where a circle of `radiusMeters` around `point` fits the map's
+// visible area, with `point` centred in it. Capped at FOCUS_ZOOM so a tight cluster
+// doesn't zoom in past what locate-me's first tap would show.
+function fitAroundPoint(
+  map: google.maps.Map,
+  point: { lat: number; lng: number },
+  radiusMeters: number,
+  card: HTMLElement | null,
+) {
+  if (!map.getProjection()) return;
+  const div = map.getDiv();
+  const pad = visibleMapPadding(map, card);
+  const width = div.clientWidth - pad.left - pad.right;
+  const height = div.clientHeight - pad.top - pad.bottom;
+  if (width <= 0 || height <= 0) return;
+
+  const latDelta = radiusMeters / 111_320;
+  const lngDelta =
+    radiusMeters / (111_320 * Math.cos((point.lat * Math.PI) / 180));
+  const bounds = new google.maps.LatLngBounds(
+    { lat: point.lat - latDelta, lng: point.lng - lngDelta },
+    { lat: point.lat + latDelta, lng: point.lng + lngDelta },
+  );
+  const zoom = Math.min(getBoundsZoom(bounds, { width, height }), FOCUS_ZOOM);
+  animateToVisibleCentre(map, point, zoom, pad);
 }
 
 // Resets the camera to fit every currently loaded pin in view -- same fitBounds

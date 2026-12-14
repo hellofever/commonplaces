@@ -214,3 +214,15 @@
     font-size: 16px;
   }
 }
+/* Map cluster bubbles (built outside React in MapView's clusterRenderer): white with a
+   count in the Commonplaces logo red (#ff2139) in light mode, black with the same red in dark mode. Plain unlayered CSS
+   so it applies regardless of which utility classes the dev build has generated. */
+.cluster-pin {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #ff2139;
+}
+.dark .cluster-pin {
+  background: #000000;
+  border-color: #000000;
+}
