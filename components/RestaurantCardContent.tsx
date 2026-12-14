@@ -170,7 +170,7 @@ export function RestaurantCardContent({
               className="flex flex-1 items-center justify-center gap-2 rounded-full bg-red-500 h-12 text-center font-heading font-bold text-sm text-white"
             >
               <MapPin size={16} weight="bold" />
-              Google Maps
+              Open in Google Maps
             </a>
           )}
           <button
