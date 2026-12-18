@@ -28,6 +28,48 @@ enum TypeColor {
         }
     }
 
+    // Pin-name label text: the Type colour, darkened (light mode) or lightened (dark
+    // mode) until it reaches WCAG AA 4.5:1 against the map's base colour.
+    static func label(_ hue: String?) -> UIColor {
+        let base = pin(hue)
+        let light = accessible(base, on: mapLight, toward: .black)
+        let dark = accessible(base, on: mapDark, toward: .white)
+        return UIColor { $0.userInterfaceStyle == .dark ? dark : light }
+    }
+
+    // Approximate MapKit land colours in light and dark.
+    private static let mapLight = UIColor(hex: 0xf5f4f0)
+    private static let mapDark = UIColor(hex: 0x252527)
+
+    private static func accessible(_ color: UIColor, on bg: UIColor, toward target: UIColor) -> UIColor {
+        var c = color
+        var step: CGFloat = 0
+        while contrast(c, bg) < 4.5 && step < 1 {
+            step += 0.05
+            c = mix(color, target, step)
+        }
+        return c
+    }
+
+    private static func mix(_ a: UIColor, _ b: UIColor, _ t: CGFloat) -> UIColor {
+        var (r1, g1, b1, r2, g2, b2, x) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+        a.getRed(&r1, green: &g1, blue: &b1, alpha: &x)
+        b.getRed(&r2, green: &g2, blue: &b2, alpha: &x)
+        return UIColor(red: r1 + (r2 - r1) * t, green: g1 + (g2 - g1) * t, blue: b1 + (b2 - b1) * t, alpha: 1)
+    }
+
+    private static func luminance(_ c: UIColor) -> CGFloat {
+        var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
+        c.getRed(&r, green: &g, blue: &b, alpha: &a)
+        func lin(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+
+    private static func contrast(_ a: UIColor, _ b: UIColor) -> CGFloat {
+        let (l1, l2) = (luminance(a), luminance(b))
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
+
     static func pin(_ hue: String?) -> UIColor {
         guard let hue, let shades = palette[hue] else { return fallbackPin }
         return UIColor(hex: shades.s500)

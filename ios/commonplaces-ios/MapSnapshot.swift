@@ -6,7 +6,7 @@ import SwiftUI
 // MapKit has drawn its real tiles, so the screen is never blank.
 enum MapSnapshot {
     private static func name(_ destinationId: UUID, dark: Bool) -> String {
-        "snapshot-v3-\(destinationId.uuidString)-\(dark ? "dark" : "light").png"
+        "snapshot-v4-\(destinationId.uuidString)-\(dark ? "dark" : "light").png"
     }
 
     static func image(for destinationId: UUID, dark: Bool) -> UIImage? {

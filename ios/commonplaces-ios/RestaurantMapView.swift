@@ -32,6 +32,11 @@ struct RestaurantMapView: UIViewRepresentable {
         map.isPitchEnabled = false
         map.isRotateEnabled = false
         map.showsBuildings = false
+        // MapKit draws the Apple Maps logo and "Legal" link inside the map's layout
+        // margins. They must stay visible: they sit at the very bottom, and the
+        // map's buttons are raised (MapScreen.controlsBottomPadding) to clear them.
+        map.insetsLayoutMarginsFromSafeArea = true
+        map.layoutMargins = UIEdgeInsets(top: 0, left: 20, bottom: 0, right: 20)
         map.preferredConfiguration = MapLook.standard()
         // Apple's own POIs stay visible but can't be tapped (web: clickableIcons=false).
         map.selectableMapFeatures = []
@@ -119,8 +124,10 @@ struct RestaurantMapView: UIViewRepresentable {
         }
 
         // Zoom 16 on the pin, with the pin centred in the visible space above the card.
+        // Already closer than 16: keep the zoom and only recentre.
         private func focus(on annotation: RestaurantAnnotation, map: MKMapView) {
-            let rect = MapZoom.mapRect(center: annotation.coordinate, zoom: MapZoom.focus, in: map)
+            let zoom = max(MapZoom.focus, Self.zoom(of: map))
+            let rect = MapZoom.mapRect(center: annotation.coordinate, zoom: zoom, in: map)
             let mapPointsPerScreenPoint = rect.width / max(map.bounds.width, 1)
             // Centre the pin in the open space between the notch/status bar and the card:
             // move the map's centre down by half the difference of the two insets.
@@ -132,10 +139,18 @@ struct RestaurantMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, didDeselect annotation: MKAnnotation) {
-            guard annotation is RestaurantAnnotation else { return }
+            guard let pin = annotation as? RestaurantAnnotation else { return }
+            // MapKit's own (delayed) tap can land where an opened stack's row used to be
+            // and deselect the pin we just selected; put it back.
+            if let keep = keepSelected, keep.0 == pin.id, keep.1 > .now {
+                mapView.selectAnnotation(pin, animated: false)
+                return
+            }
             // Selecting another pin deselects the old one first; only report a real clear.
             DispatchQueue.main.async { [weak self] in
-                guard let self, mapView.selectedAnnotations.isEmpty else { return }
+                guard let self else { return }
+                updateLabels(on: mapView)
+                guard mapView.selectedAnnotations.isEmpty else { return }
                 appliedSelection = nil
                 parent?.onSelect(nil)
             }
@@ -145,7 +160,10 @@ struct RestaurantMapView: UIViewRepresentable {
             let dragging = mapView.subviews.first?.gestureRecognizers?.contains {
                 $0.state == .began || $0.state == .changed
             } ?? false
-            if dragging { parent?.onUserMove() }
+            if dragging {
+                parent?.onUserMove()
+                collapseFan(on: mapView, relayout: false)
+            }
         }
         private var annotationsByID: [UUID: RestaurantAnnotation] = [:]
         private var centeredDestinationID: UUID?
@@ -156,9 +174,25 @@ struct RestaurantMapView: UIViewRepresentable {
         func setClustering(_ enabled: Bool, on map: MKMapView) {
             guard enabled != clusteringEnabled else { return }
             clusteringEnabled = enabled
+            applyClusteringForZoom(on: map, force: true)
+        }
+
+        // Clusters below the label zoom; from there on, close pins stack instead.
+        private var clusteringActive = true
+
+        private func applyClusteringForZoom(on map: MKMapView, force: Bool = false) {
+            let active = clusteringEnabled && Self.zoom(of: map) < Self.labelMinZoom
+            guard active != clusteringActive || force else { return }
+            clusteringActive = active
+            // MapKit only re-clusters annotations when they're re-added.
             let all = Array(annotationsByID.values)
             map.removeAnnotations(all)
             map.addAnnotations(all)
+        }
+
+        static func zoom(of map: MKMapView) -> Double {
+            let lngDelta = max(map.region.span.longitudeDelta, 1e-9)
+            return log2(360 * Double(max(map.bounds.width, 1)) / 256 / lngDelta)
         }
 
         // Add/remove only what changed, so existing pins don't flicker on every refresh.
@@ -173,6 +207,9 @@ struct RestaurantMapView: UIViewRepresentable {
 
             let added = wanted.filter { annotationsByID[$0.key] == nil }
             map.addAnnotations(Array(added.values))
+            if !added.isEmpty || !removed.isEmpty {
+                DispatchQueue.main.async { [weak self] in self?.updateLabels(on: map) }
+            }
             annotationsByID.merge(added) { _, new in new }
 
             if needsFitToPins && !annotationsByID.isEmpty {
@@ -223,21 +260,29 @@ struct RestaurantMapView: UIViewRepresentable {
             }
             guard let annotation = annotation as? RestaurantAnnotation else { return nil }
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: RestaurantPinView.reuseID, for: annotation)
-            view.clusteringIdentifier = clusteringEnabled ? "restaurant" : nil
-            (view as? RestaurantPinView)?.onTap = { [weak mapView] in
-                guard let mapView, let annotation = view.annotation else { return }
-                mapView.selectAnnotation(annotation, animated: true)
+            view.clusteringIdentifier = clusteringActive ? "restaurant" : nil
+            (view as? RestaurantPinView)?.onTap = { [weak self, weak mapView] in
+                guard let self, let mapView, let pin = view.annotation as? RestaurantAnnotation else { return }
+                self.handlePinTap(pin, on: mapView)
             }
             return view
         }
 
         func mapView(_ mapView: MKMapView, didSelect annotation: MKAnnotation) {
             if let pin = annotation as? RestaurantAnnotation {
+                // MapKit's own (delayed) selection of a pin whose tap just fanned a stack.
+                if let until = suppressSelection[pin.id], until > .now {
+                    mapView.deselectAnnotation(pin, animated: false)
+                    return
+                }
+                // Picking a row of an opened stack keeps the list open.
+                if !(fannedStack?.contains(pin.id) ?? false) { collapseFan(on: mapView) }
                 if pin.id != appliedSelection {
                     appliedSelection = pin.id
                     focus(on: pin, map: mapView)
                     parent?.onSelect(pin.id)
                 }
+                updateLabels(on: mapView)
                 return
             }
             guard let cluster = annotation as? MKClusterAnnotation else { return }
@@ -283,10 +328,229 @@ struct RestaurantMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            applyClusteringForZoom(on: mapView)
+            updateLabels(on: mapView)
+            // A stack tap zoomed in; if its pins still overlap, list them.
+            if let top = pendingFan {
+                pendingFan = nil
+                if let stack = stacks[top] { fan(stack, on: mapView) }
+            }
             // Members can appear a moment after the zoom settles, so give them a beat.
             guard pendingSpread != nil else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 self?.pendingSpread = nil
+            }
+        }
+
+        // MARK: Name labels and stacks (experiment)
+
+        /// From this zoom in: names beside pins, and close pins stack instead of clustering.
+        static let labelMinZoom = 15.0
+        /// Pins whose centres are closer than this (points) form a stack.
+        static let stackDistance: CGFloat = 26
+        static let stackStep: CGFloat = 6
+        /// Row height of an opened stack: each pin+name row is a 48pt hit area, touching.
+        static let fanRow: CGFloat = 48
+        /// Zoom levels a stack tap zooms in by, capped at maxStackZoom.
+        static let stackZoomStep = 2.0
+        static let maxStackZoom = 19.0
+
+        /// Each stacked pin's id → its stack, best-ranked (top) first.
+        private var stacks: [UUID: [UUID]] = [:]
+        private var fannedStack: [UUID]?
+        private var pendingFan: UUID?
+        private var keepSelected: (UUID, Date)?
+        private var suppressSelection: [UUID: Date] = [:]
+
+        private func rank(_ items: [(RestaurantAnnotation, RestaurantPinView)], on map: MKMapView) -> [(RestaurantAnnotation, RestaurantPinView)] {
+            let center = CGPoint(x: map.bounds.midX, y: map.bounds.midY)
+            let selected = appliedSelection
+            return items.sorted { lhs, rhs in
+                let (a, b) = (lhs.0, rhs.0)
+                if (a.id == selected) != (b.id == selected) { return a.id == selected }
+                if a.isFavourite != b.isFavourite { return a.isFavourite }
+                if a.isOpenNow != b.isOpenNow { return a.isOpenNow }
+                let pa = map.convert(a.coordinate, toPointTo: map), pb = map.convert(b.coordinate, toPointTo: map)
+                return hypot(pa.x - center.x, pa.y - center.y) < hypot(pb.x - center.x, pb.y - center.y)
+            }
+        }
+
+        // Groups overlapping pins into stacks (zoom 15+), then places names greedily:
+        // favourites first, then open-now, then nearest the centre. A name shows only
+        // if it overlaps no other name, pin or cluster.
+        func updateLabels(on map: MKMapView) {
+            let visible = annotationsByID.values.compactMap { a -> (RestaurantAnnotation, RestaurantPinView)? in
+                guard let v = map.view(for: a) as? RestaurantPinView, v.superview != nil, !v.isHidden else { return nil }
+                return (a, v)
+            }
+            let ranked = rank(visible, on: map)
+            let zoomedIn = Self.zoom(of: map) >= Self.labelMinZoom
+
+            // 1. Stacks.
+            stacks = [:]
+            var groups: [[(RestaurantAnnotation, RestaurantPinView)]] = []
+            if zoomedIn {
+                var assigned = Set<UUID>()
+                for anchor in ranked where !assigned.contains(anchor.0.id) {
+                    let p = map.convert(anchor.0.coordinate, toPointTo: map)
+                    let group = ranked.filter { item in
+                        guard !assigned.contains(item.0.id) else { return false }
+                        let q = map.convert(item.0.coordinate, toPointTo: map)
+                        return hypot(p.x - q.x, p.y - q.y) < Self.stackDistance
+                    }
+                    group.forEach { assigned.insert($0.0.id) }
+                    groups.append(group)
+                }
+            } else {
+                groups = ranked.map { [$0] }
+            }
+            for group in groups {
+                let ids = group.map(\.0.id)
+                let top = group[0]
+                let topPoint = map.convert(top.0.coordinate, toPointTo: map)
+                for (index, item) in group.enumerated() {
+                    if group.count > 1 { stacks[item.0.id] = ids }
+                    // Draw every member around the top pin's spot, each a step behind.
+                    let point = map.convert(item.0.coordinate, toPointTo: map)
+                    let step = CGFloat(index) * Self.stackStep
+                    let offset = group.count > 1
+                        ? CGPoint(x: topPoint.x - point.x + step, y: topPoint.y - point.y - step)
+                        : .zero
+                    item.1.centerOffset = offset
+                    item.1.zPriority = MKAnnotationViewZPriority(rawValue: 400 - Float(index))
+                    item.1.labelSuffix = index == 0 && group.count > 1 ? " +\(group.count - 1)" : ""
+                }
+            }
+
+            // 2. Names (stack tops only).
+            guard zoomedIn else {
+                visible.forEach { $0.1.setLabelVisible(false) }
+                return
+            }
+            var obstacles: [CGRect] = map.annotations.compactMap { a in
+                guard let v = map.view(for: a), v.superview != nil, !v.isHidden else { return nil }
+                return v.frame.insetBy(dx: 2, dy: 2)
+            }
+            for group in groups {
+                group.dropFirst().forEach { $0.1.setLabelVisible(false) }
+                let view = group[0].1
+                let frame = view.frame
+                view.inList = false
+                // Selected: name always shows, under the pin.
+                if view.isSelected {
+                    view.setLabelVisible(true)
+                    obstacles.append(view.currentLabelFrame.offsetBy(dx: frame.minX, dy: frame.minY).insetBy(dx: -2, dy: -1))
+                    continue
+                }
+                // Right of the pin first, then left (right-aligned).
+                func fits(onLeft: Bool) -> CGRect? {
+                    let local = view.labelFrame(onLeft: onLeft)
+                    let rect = local.offsetBy(dx: frame.minX, dy: frame.minY)
+                    let clear = !obstacles.contains { $0.intersects(rect) && !$0.intersects(frame.insetBy(dx: 4, dy: 4)) }
+                    return map.bounds.contains(rect) && clear ? rect : nil
+                }
+                if let rect = fits(onLeft: false) {
+                    view.labelOnLeft = false
+                    view.setLabelVisible(true)
+                    obstacles.append(rect.insetBy(dx: -2, dy: -1))
+                } else if let rect = fits(onLeft: true) {
+                    view.labelOnLeft = true
+                    view.setLabelVisible(true)
+                    obstacles.append(rect.insetBy(dx: -2, dy: -1))
+                } else {
+                    view.setLabelVisible(false)
+                }
+            }
+
+            // 3. Keep an opened stack open through programmatic region changes (the
+            // zoom that opened it, re-clustering). Only a user drag, a selection or the
+            // pins separating closes it.
+            if let open = fannedStack {
+                if let current = stacks[open[0]], Set(current) == Set(open) {
+                    layoutFan(open, on: map)
+                } else {
+                    fannedStack = nil
+                }
+            }
+        }
+
+        // Tap on a stacked pin zooms in and centres on the stack; if the pins still
+        // overlap, they open into a list of 48pt rows with every name. A tap on an
+        // opened (or lone) pin selects it as usual.
+        func handlePinTap(_ pin: RestaurantAnnotation, on map: MKMapView) {
+            if let stack = stacks[pin.id], Set(fannedStack ?? []) != Set(stack) {
+                suppressSelection[pin.id] = Date.now.addingTimeInterval(0.6)
+                zoom(intoStack: stack, on: map)
+                return
+            }
+            keepSelected = (pin.id, Date.now.addingTimeInterval(0.6))
+            map.selectAnnotation(pin, animated: true)
+        }
+
+        private func zoom(intoStack stack: [UUID], on map: MKMapView) {
+            collapseFan(on: map, relayout: false)
+            let members = stack.compactMap { annotationsByID[$0] }
+            guard let top = members.first else { return }
+            let lat = members.map(\.coordinate.latitude).reduce(0, +) / Double(members.count)
+            let lng = members.map(\.coordinate.longitude).reduce(0, +) / Double(members.count)
+            let center = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+            let current = Self.zoom(of: map)
+            let step = max(0, min(Self.maxStackZoom, current + Self.stackZoomStep) - current)
+            let camera = MKMapCamera(
+                lookingAtCenter: center,
+                fromDistance: map.camera.centerCoordinateDistance / pow(2, step),
+                pitch: 0,
+                heading: 0
+            )
+            pendingFan = top.id
+            let duration = UIAccessibility.isReduceMotionEnabled ? 0 : Self.clusterZoomDuration
+            UIView.animate(withDuration: duration, delay: 0, options: .curveEaseInOut) {
+                map.camera = camera
+            } completion: { _ in
+                // Already at max zoom and centred: no region change will fire.
+                guard self.pendingFan == top.id else { return }
+                self.pendingFan = nil
+                self.updateLabels(on: map)
+                if let stack = self.stacks[top.id] { self.fan(stack, on: map) }
+            }
+        }
+
+        // Opens a stack into a vertical list centred on the stack: one 48pt row per pin,
+        // pins in a column with their names beside them, rows touching.
+        private func fan(_ stack: [UUID], on map: MKMapView) {
+            collapseFan(on: map, relayout: false)
+            fannedStack = stack
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.18, delay: 0, options: .curveEaseOut) {
+                self.layoutFan(stack, on: map)
+            }
+        }
+
+        private func layoutFan(_ stack: [UUID], on map: MKMapView) {
+            guard let top = annotationsByID[stack[0]] else { return }
+            let center = map.convert(top.coordinate, toPointTo: map)
+            let count = CGFloat(stack.count)
+            do {
+                for (index, id) in stack.enumerated() {
+                    guard let a = self.annotationsByID[id], let v = map.view(for: a) as? RestaurantPinView else { continue }
+                    let point = map.convert(a.coordinate, toPointTo: map)
+                    let y = center.y + (CGFloat(index) - (count - 1) / 2) * Self.fanRow
+                    v.centerOffset = CGPoint(x: center.x - point.x, y: y - point.y)
+                    v.zPriority = .max
+                    v.labelSuffix = ""
+                    v.labelOnLeft = false
+                    v.inList = true
+                    v.setLabelVisible(true)
+                }
+            }
+        }
+
+        func collapseFan(on map: MKMapView, relayout: Bool = true) {
+            guard fannedStack != nil else { return }
+            fannedStack = nil
+            if relayout {
+                UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.15) {
+                    self.updateLabels(on: map)
+                }
             }
         }
 
@@ -327,6 +591,8 @@ final class RestaurantAnnotation: NSObject, MKAnnotation {
     let title: String?
     let hue: String?
     let icon: String?
+    let isFavourite: Bool
+    let isOpenNow: Bool
 
     init?(_ restaurant: Restaurant) {
         guard let lat = restaurant.lat, let lng = restaurant.lng else { return nil }
@@ -335,10 +601,12 @@ final class RestaurantAnnotation: NSObject, MKAnnotation {
         title = restaurant.name
         hue = restaurant.primaryTag?.color
         icon = restaurant.primaryTag?.icon
+        isFavourite = restaurant.isFavourite
+        isOpenNow = OpeningHours.status(restaurant.openingHours).textTone == .green
     }
 
     func looksSame(as other: RestaurantAnnotation) -> Bool {
-        title == other.title && hue == other.hue && icon == other.icon
+        title == other.title && hue == other.hue && icon == other.icon && isFavourite == other.isFavourite
             && coordinate.latitude == other.coordinate.latitude
             && coordinate.longitude == other.coordinate.longitude
     }
@@ -405,7 +673,7 @@ struct MapCommand {
 // restaurants, etc.) is hidden so our own pins stand out. 3D buildings off.
 enum MapLook {
     static let pointsOfInterest = MKPointOfInterestFilter(including: [
-        .publicTransport, .parking, .park, .nationalPark,
+        .publicTransport, .parking,
     ])
 
     static func standard() -> MKStandardMapConfiguration {

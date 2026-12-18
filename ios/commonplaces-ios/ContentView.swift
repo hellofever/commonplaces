@@ -44,6 +44,8 @@ struct MapScreen: View {
     @State private var showAdd = false
     @State private var editingID: UUID?
     @State private var sheetHeight: CGFloat = 0
+    /// Leaves room under the bottom buttons for the Apple Maps logo and Legal link.
+    static let controlsBottomPadding: CGFloat = 36
 
     private var detailOpacity: Double {
         // Follows the live height both ways, so it also fades out as you drag down.
@@ -115,14 +117,16 @@ struct MapScreen: View {
                     }
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.bottom, Self.controlsBottomPadding)
             // Ride above the place card when it's open.
             .padding(.bottom, selectedID == nil ? 0 : cardHeight)
             .animation(.smooth(duration: 0.25), value: selectedID == nil)
         }
         .overlay(alignment: .bottomLeading) {
             FiltersButton(isActive: filters.isActive) { openFilters() }
-                .padding(16)
+                .padding(.horizontal, 16)
+                .padding(.bottom, Self.controlsBottomPadding)
                 .padding(.bottom, selectedID == nil ? 0 : cardHeight)
                 .animation(.smooth(duration: 0.25), value: selectedID == nil)
         }
