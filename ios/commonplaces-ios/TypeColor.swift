@@ -1,0 +1,46 @@
+import UIKit
+
+// Mirrors lib/colorTokens.ts. tags.color stores one of these 9 hue keys (DB CHECK).
+// Pins use the 500 shade; Type pills use 700 in light mode, 300 in dark.
+enum TypeColor {
+    struct Shades { let s300: UInt32; let s500: UInt32; let s700: UInt32 }
+
+    static let palette: [String: Shades] = [
+        "pink":   Shades(s300: 0xe898c0, s500: 0xe05299, s700: 0xb01763),
+        "red":    Shades(s300: 0xfa7c8a, s500: 0xff2139, s700: 0xbb0014),
+        "amber":  Shades(s300: 0xf9ba68, s500: 0xff9000, s700: 0xa65e00),
+        "yellow": Shades(s300: 0xfad97f, s500: 0xffc527, s700: 0xbf8c00),
+        "green":  Shades(s300: 0xb4d6a1, s500: 0x84c062, s700: 0x528b32),
+        "teal":   Shades(s300: 0x72d8c3, s500: 0x00ad89, s700: 0x007059),
+        "cyan":   Shades(s300: 0x6dcdca, s500: 0x2d928f, s700: 0x1a6260),
+        "blue":   Shades(s300: 0x34b6f7, s500: 0x006fa6, s700: 0x00486c),
+        "purple": Shades(s300: 0x988fc4, s500: 0x5b4d9a, s700: 0x3a3067),
+    ]
+
+    static let fallbackPin = UIColor(hex: 0x5c6355)
+    static let logoRed = UIColor(hex: 0xff2139)
+
+    // Type pill background: 700 in light mode, 300 in dark.
+    static func pill(_ hue: String?) -> UIColor {
+        guard let hue, let shades = palette[hue] else { return fallbackPin }
+        return UIColor { traits in
+            UIColor(hex: traits.userInterfaceStyle == .dark ? shades.s300 : shades.s700)
+        }
+    }
+
+    static func pin(_ hue: String?) -> UIColor {
+        guard let hue, let shades = palette[hue] else { return fallbackPin }
+        return UIColor(hex: shades.s500)
+    }
+}
+
+extension UIColor {
+    convenience init(hex: UInt32) {
+        self.init(
+            red: CGFloat((hex >> 16) & 0xff) / 255,
+            green: CGFloat((hex >> 8) & 0xff) / 255,
+            blue: CGFloat(hex & 0xff) / 255,
+            alpha: 1
+        )
+    }
+}
