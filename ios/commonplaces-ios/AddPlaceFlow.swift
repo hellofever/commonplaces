@@ -8,46 +8,38 @@ struct AddPlaceFlow: View {
     let onSaved: (UUID) -> Void
     let onClose: () -> Void
 
-    private enum Step { case search, form }
-    @State private var step = Step.search
     @State private var query = ""
     @State private var results: [PlacesClient.SearchResult] = []
     @State private var searched = false
     @State private var loading = false
     @State private var searchError: String?
-    @State private var duplicate: Restaurant?
-    @State private var draft = PlaceDraft()
     @FocusState private var searchFocused: Bool
 
+    nonisolated private struct ManualEntry: Hashable {}
+
     var body: some View {
+        // Results and "add manually" push the form with iOS's standard slide.
         NavigationStack {
-            Group {
-                switch step {
-                case .search: searchStep
-                case .form: PlaceForm(draft: $draft, onSaved: onSaved)
+            searchStep
+                .navigationTitle("Add place")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { closeButton }
+                .navigationDestination(for: PlacesClient.SearchResult.self) { result in
+                    PlaceResultLoader(result: result, onSaved: onSaved)
+                        .toolbar { closeButton }
                 }
-            }
-            .navigationTitle("Add place")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if step == .form {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Back", systemImage: "chevron.left") { step = .search }
-                    }
+                .navigationDestination(for: ManualEntry.self) { _ in
+                    PlaceForm(draft: PlaceDraft(), onSaved: onSaved)
+                        .navigationTitle("Add place")
+                        .toolbar { closeButton }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close", systemImage: "xmark", role: .close, action: onClose)
-                }
-            }
         }
         .task { await store.loadTagOptions() }
-        .alert("Already on your list", isPresented: Binding(
-            get: { duplicate != nil }, set: { if !$0 { duplicate = nil } }
-        ), presenting: duplicate) { existing in
-            Button("Show it") { onSaved(existing.id) }
-            Button("Cancel", role: .cancel) {}
-        } message: { existing in
-            Text("\(existing.name) is already saved.")
+    }
+
+    private var closeButton: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Close", systemImage: "xmark", role: .close, action: onClose)
         }
     }
 
@@ -62,10 +54,7 @@ struct AddPlaceFlow: View {
                         .autocorrectionDisabled()
                         .onSubmit { Task { await runSearch() } }
                 }
-                Button("Or add manually") {
-                    draft = PlaceDraft()
-                    step = .form
-                }
+                NavigationLink("Or add manually", value: ManualEntry())
             }
 
             if loading {
@@ -75,10 +64,12 @@ struct AddPlaceFlow: View {
             } else if searched && results.isEmpty {
                 Text("No matches. Try a different search or add manually.").foregroundStyle(.secondary)
             } else if !results.isEmpty {
-                Section("Google Places") {
+                Section("Results") {
                     ForEach(results) { result in
-                        Button { Task { await pick(result) } } label: {
+                        NavigationLink(value: result) {
                             VStack(alignment: .leading, spacing: 2) {
+                                // Label colours (white in dark mode, black in light),
+                                // not the red accent.
                                 Text(result.name).font(.headline).foregroundStyle(.primary)
                                 Text(result.address).font(.subheadline).foregroundStyle(.secondary)
                             }
@@ -87,7 +78,7 @@ struct AddPlaceFlow: View {
                 }
             }
         }
-        .onAppear { searchFocused = true }
+        .onAppear { if results.isEmpty { searchFocused = true } }
     }
 
     private func runSearch() async {
@@ -103,17 +94,53 @@ struct AddPlaceFlow: View {
             searchError = error.localizedDescription
         }
     }
+}
 
-    private func pick(_ result: PlacesClient.SearchResult) async {
-        loading = true
-        defer { loading = false }
+// The pushed screen for a picked result: checks for a duplicate, loads Place
+// details, then shows the prefilled form.
+struct PlaceResultLoader: View {
+    @Environment(AppStore.self) private var store
+    let result: PlacesClient.SearchResult
+    let onSaved: (UUID) -> Void
+
+    private enum Phase { case loading, duplicate(Restaurant), form(PlaceDraft), failed(String) }
+    @State private var phase = Phase.loading
+
+    var body: some View {
+        Group {
+            switch phase {
+            case .loading:
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .duplicate(let existing):
+                ContentUnavailableView {
+                    Label("Already on your list", systemImage: "checkmark.circle")
+                } description: {
+                    Text("\(existing.name) is already saved.")
+                } actions: {
+                    PrimaryButton("Show it", systemImage: "mappin.and.ellipse") { onSaved(existing.id) }
+                        .padding(.horizontal, 40)
+                }
+            case .form(let draft):
+                PlaceForm(draft: draft, onSaved: onSaved)
+            case .failed(let message):
+                ContentUnavailableView("Couldn't load this place", systemImage: "exclamationmark.triangle",
+                                       description: Text(message))
+            }
+        }
+        .navigationTitle(result.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard case .loading = phase else { return }
         if let existing = await store.existingRestaurant(placeId: result.placeId) {
-            duplicate = existing
+            phase = .duplicate(existing)
             return
         }
         do {
             let d = try await PlacesClient.details(result.placeId)
-            draft = PlaceDraft(
+            phase = .form(PlaceDraft(
                 name: d.name,
                 address: d.address,
                 lat: d.lat,
@@ -124,10 +151,9 @@ struct AddPlaceFlow: View {
                 openingHours: d.openingHours,
                 googlePlaceId: d.placeId,
                 typeSuggestion: PlacesClient.suggestedTypeName(for: d.primaryType) ?? ""
-            )
-            step = .form
+            ))
         } catch {
-            searchError = error.localizedDescription
+            phase = .failed(error.localizedDescription)
         }
     }
 }
@@ -165,8 +191,13 @@ struct PlaceDraft {
 
 struct PlaceForm: View {
     @Environment(AppStore.self) private var store
-    @Binding var draft: PlaceDraft
+    @State private var draft: PlaceDraft
     let onSaved: (UUID) -> Void
+
+    init(draft: PlaceDraft, onSaved: @escaping (UUID) -> Void) {
+        _draft = State(initialValue: draft)
+        self.onSaved = onSaved
+    }
     @State private var saving = false
     @State private var error: String?
 
@@ -228,18 +259,24 @@ struct PlaceForm: View {
 
             Section {
                 if let error { Text(error).foregroundStyle(.red) }
-                PrimaryButton(saving ? "Saving…" : "Save place", systemImage: "checkmark") {
-                    Task { await save() }
-                }
-                .disabled(!draft.isReady || saving)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
             } footer: {
                 if !draft.isReady {
                     Text("Needs a name, 1–3 types and at least one area.")
                 }
             }
         }
+        // Floats over the form's bottom edge; the form scrolls underneath it.
+        .safeAreaInset(edge: .bottom) { saveButton }
+    }
+
+    private var saveButton: some View {
+        PrimaryButton(saving ? "Saving…" : "Save place", systemImage: "checkmark") {
+            Task { await save() }
+        }
+        .disabled(!draft.isReady || saving)
+        .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
     }
 
     private func save() async {

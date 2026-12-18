@@ -31,7 +31,7 @@ struct SearchSheet: View {
                     }
                 }
                 .padding(.horizontal, 14)
-                .frame(height: 44)
+                .frame(height: 48)
                 .glassEffect(.regular.interactive(), in: .capsule)
 
                 Button("Close", systemImage: "xmark", role: .close, action: onClose)

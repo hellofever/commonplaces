@@ -26,30 +26,60 @@ final class AppStore {
         destinations.first { $0.id == activeDestinationId }
     }
 
+    /// True when the phone already has pins to show, so the map can open before sign-in
+    /// and the network have answered.
+    var hasCachedData: Bool { !destinations.isEmpty }
+
+    init() {
+        LaunchTimer.mark("store init")
+        loadFromDisk()
+    }
+
+    // Draw from the last saved responses straight away; the network refresh follows.
+    private func loadFromDisk() {
+        guard let cachedDestinations = DiskCache.read([Destination].self, from: DiskCache.destinationsFile),
+              !cachedDestinations.isEmpty else { return }
+        destinations = cachedDestinations
+        let settings = DiskCache.read(UserSettings.self, from: DiskCache.settingsFile)
+        clusteringEnabled = settings?.clusteringEnabled ?? true
+        activeDestinationId = pickDestination(settings: settings)
+        if let id = activeDestinationId,
+           let rows = DiskCache.read([Restaurant].self, from: DiskCache.restaurantsFile(id)) {
+            restaurantCache[id] = rows
+            restaurants = rows
+            LaunchTimer.mark("cached pins ready (\(rows.count))")
+        }
+    }
+
     func watchAuth() async {
         for await (event, rawSession) in supabase.auth.authStateChanges {
             // With emitLocalSessionAsInitialSession the stored session arrives even if
-            // expired. Keep showing the spinner while supabase refreshes it, rather than
-            // flashing the sign-in screen.
+            // expired. Keep waiting while supabase refreshes it, rather than flashing
+            // the sign-in screen (cached pins stay on screen meanwhile).
             if event == .initialSession, let rawSession, rawSession.isExpired {
                 continue
             }
             let session = (rawSession?.isExpired ?? true) ? nil : rawSession
             self.session = session
             isCheckingSession = false
+            LaunchTimer.mark("session resolved")
             if session != nil {
-                // Token refreshes also arrive here; only load when nothing is loaded yet.
-                if destinations.isEmpty || event == .signedIn {
-                    await loadInitialData()
+                // Token refreshes also arrive here; only (re)load on launch or sign-in.
+                if event == .initialSession || event == .signedIn || !hasLoadedFromNetwork {
+                    await refresh(force: event == .signedIn)
                 }
-            } else {
+            } else if event == .signedOut || event == .initialSession {
                 destinations = []
                 restaurants = []
                 restaurantCache = [:]
                 activeDestinationId = nil
+                hasLoadedFromNetwork = false
+                DiskCache.clearAll()
             }
         }
     }
+
+    private var hasLoadedFromNetwork = false
 
     func signIn(email: String, password: String) async throws {
         try await supabase.auth.signIn(email: email, password: password)
@@ -59,26 +89,54 @@ final class AppStore {
         try? await supabase.auth.signOut()
     }
 
-    func loadInitialData() async {
+    /// Fetches destinations, settings and the active destination's places in parallel.
+    /// Skipped when the saved copy is only a few minutes old, unless forced.
+    func refresh(force: Bool = false) async {
+        let restaurantsFresh = activeDestinationId.map { DiskCache.isFresh(DiskCache.restaurantsFile($0)) } ?? false
+        if !force && hasCachedData && DiskCache.isFresh(DiskCache.destinationsFile) && restaurantsFresh {
+            hasLoadedFromNetwork = true
+            return
+        }
+        // Start the likely destination's places at the same time as the rest.
+        let guessedId = activeDestinationId
+        async let destinationsData = fetchDestinationsData()
+        async let settings = fetchUserSettings()
+        async let guessedRestaurants: Void = loadRestaurants(forOptional: guessedId)
         do {
-            destinations = try await supabase
-                .from("destinations")
-                .select("id, name, lat, lng")
-                .order("created_at", ascending: true)
-                .execute()
-                .value
-            activeDestinationId = await pickInitialDestination()
-            await loadRestaurants()
+            let data = try await destinationsData
+            destinations = try JSONDecoder().decode([Destination].self, from: data)
+            DiskCache.write(data, to: DiskCache.destinationsFile)
         } catch {
             errorMessage = error.localizedDescription
         }
+        let fetchedSettings = try? await settings
+        if let fetchedSettings, let encoded = try? JSONEncoder().encode(fetchedSettings) {
+            DiskCache.write(encoded, to: DiskCache.settingsFile)
+        }
+        clusteringEnabled = fetchedSettings?.clusteringEnabled ?? clusteringEnabled
+        _ = await guessedRestaurants
+        let picked = pickDestination(settings: fetchedSettings)
+        if picked != activeDestinationId || restaurantCache[picked ?? UUID()] == nil {
+            activeDestinationId = picked
+            restaurants = picked.flatMap { restaurantCache[$0] } ?? []
+            await loadRestaurants()
+        }
+        hasLoadedFromNetwork = true
+        LaunchTimer.mark("network pins ready (\(restaurants.count))")
+    }
+
+    private func fetchDestinationsData() async throws -> Data {
+        try await supabase
+            .from("destinations")
+            .select("id, name, lat, lng")
+            .order("created_at", ascending: true)
+            .execute()
+            .data
     }
 
     // Same order as the web: account setting → this device → oldest destination.
-    private func pickInitialDestination() async -> UUID? {
+    private func pickDestination(settings: UserSettings?) -> UUID? {
         let ids = Set(destinations.map(\.id))
-        let settings = try? await fetchUserSettings()
-        clusteringEnabled = settings?.clusteringEnabled ?? true
         if let id = settings?.lastDestinationId, ids.contains(id) {
             return id
         }
@@ -104,7 +162,9 @@ final class AppStore {
     func switchDestination(to id: UUID) async {
         guard id != activeDestinationId else { return }
         activeDestinationId = id
-        restaurants = restaurantCache[id] ?? []
+        restaurants = restaurantCache[id]
+            ?? DiskCache.read([Restaurant].self, from: DiskCache.restaurantsFile(id))
+            ?? []
         UserDefaults.standard.set(id.uuidString, forKey: lastDestinationKey)
         if let userId = session?.user.id {
             _ = try? await supabase
@@ -117,10 +177,19 @@ final class AppStore {
 
     func loadRestaurants() async {
         guard let destinationId = activeDestinationId else { return }
-        isLoading = restaurantCache[destinationId] == nil
-        defer { isLoading = false }
+        await loadRestaurants(for: destinationId)
+    }
+
+    private func loadRestaurants(forOptional destinationId: UUID?) async {
+        if let destinationId { await loadRestaurants(for: destinationId) }
+    }
+
+    private func loadRestaurants(for destinationId: UUID) async {
+        let showSpinner = restaurantCache[destinationId] == nil && activeDestinationId == destinationId && restaurants.isEmpty
+        if showSpinner { isLoading = true }
+        defer { if showSpinner { isLoading = false } }
         do {
-            let rows: [Restaurant] = try await supabase
+            let data = try await supabase
                 .from("restaurants")
                 .select("""
                     id, name, lat, lng, address, phone, website, price_level,
@@ -131,7 +200,9 @@ final class AppStore {
                 .eq("destination_id", value: destinationId.uuidString)
                 .order("name")
                 .execute()
-                .value
+                .data
+            let rows = try JSONDecoder().decode([Restaurant].self, from: data)
+            DiskCache.write(data, to: DiskCache.restaurantsFile(destinationId))
             restaurantCache[destinationId] = rows
             // A slow response for a destination we've already left must not overwrite the screen.
             if activeDestinationId == destinationId {
@@ -159,6 +230,9 @@ final class AppStore {
     }
 
     private func updateRestaurant(_ id: UUID, _ change: (inout Restaurant) -> Void) {
+        if let destinationId = activeDestinationId {
+            DiskCache.markStale(DiskCache.restaurantsFile(destinationId))
+        }
         if let i = restaurants.firstIndex(where: { $0.id == id }) {
             change(&restaurants[i])
         }

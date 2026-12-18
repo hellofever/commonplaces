@@ -4,10 +4,12 @@ struct ContentView: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        if store.isCheckingSession {
-            ProgressView()
-        } else if store.session == nil {
+        // With pins saved on the phone, open the map straight away while the session
+        // is still being checked; only a first-ever launch waits on a spinner.
+        if store.session == nil && !store.isCheckingSession {
             SignInView()
+        } else if store.session == nil && !store.hasCachedData {
+            ProgressView()
         } else {
             MapScreen()
         }
@@ -40,6 +42,8 @@ struct MapScreen: View {
     @State private var showSearch = false
     @State private var showNav = false
     @State private var showAdd = false
+    @State private var mapRendered = false
+    @Environment(\.colorScheme) private var colorScheme
 
     private var visibleRestaurants: [Restaurant] {
         filters.isActive ? store.restaurants.filter(filters.matches) : store.restaurants
@@ -57,6 +61,7 @@ struct MapScreen: View {
             clusteringEnabled: store.clusteringEnabled,
             selectedID: selectedID,
             bottomInset: selectedID == nil ? 0 : cardHeight,
+            cardHeight: cardHeight,
             focusRequest: focusRequest,
             command: command,
             showsUserLocation: showsUser,
@@ -69,9 +74,24 @@ struct MapScreen: View {
             onUserMove: {
                 isCentered = false
                 locateMode = .free
+            },
+            onRendered: {
+                withAnimation(.easeOut(duration: 0.25)) { mapRendered = true }
             }
         )
         .ignoresSafeArea()
+        .overlay {
+            if !mapRendered, let id = store.activeDestinationId,
+               let snapshot = MapSnapshot.image(for: id, dark: colorScheme == .dark) {
+                Image(uiImage: snapshot)
+                    .resizable()
+                    .scaledToFill()
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .onAppear { LaunchTimer.mark("map screen shown") }
         .overlay(alignment: .bottomTrailing) {
             HStack(alignment: .bottom, spacing: 12) {
                 if let message { MapMessagePill(text: message).transition(.opacity) }
@@ -152,6 +172,7 @@ struct MapScreen: View {
             }
         }
         .onChange(of: store.activeDestinationId) {
+            mapRendered = false
             selectedID = nil
             filters = MapFilters()
             locateMode = .free

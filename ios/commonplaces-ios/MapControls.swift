@@ -10,6 +10,7 @@ struct MapControlStack: View {
     let locateDisabled: Bool
     let onReset: () -> Void
     let onLocate: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -23,12 +24,13 @@ struct MapControlStack: View {
             Button(action: onLocate) {
                 Image(systemName: locateIcon)
                     .foregroundStyle(locateMode == .free ? Color.primary : Color(uiColor: TypeColor.logoRed))
-                    .symbolEffect(.pulse, isActive: isLocating)
+                    .symbolEffect(.pulse, isActive: isLocating && !reduceMotion)
                     .frame(width: 48, height: 48)
                     .contentShape(.rect)
             }
             .disabled(locateDisabled)
             .accessibilityLabel("Locate me")
+            .accessibilityValue(locateMode == .free ? "Off" : locateMode == .centred ? "Centred on you" : "Showing places near you")
         }
         .font(.system(size: 19, weight: .semibold))
         .buttonStyle(.plain)

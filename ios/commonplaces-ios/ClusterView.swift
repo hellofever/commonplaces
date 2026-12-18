@@ -22,6 +22,20 @@ final class ClusterView: MKAnnotationView {
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: ClusterView, _) in
             view.applyColors()
         }
+        installTap()
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    // MapKit waits ~0.3s to rule out a double-tap zoom before selecting; our own tap
+    // recogniser on the view fires straight away.
+    var onTap: (() -> Void)?
+
+    @objc private func handleTap() { onTap?() }
+
+    private func installTap() {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        addGestureRecognizer(tap)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -45,6 +59,8 @@ final class ClusterView: MKAnnotationView {
         label.frame = bounds
         label.font = .systemFont(ofSize: fontSize, weight: .bold)
         label.text = "\(count)"
+        accessibilityLabel = "\(count) places"
+        accessibilityHint = "Zooms in to show them"
         // Bigger clusters draw on top of smaller ones and of single pins.
         zPriority = MKAnnotationViewZPriority(rawValue: 500 + Float(count))
         applyColors()

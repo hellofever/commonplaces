@@ -126,10 +126,13 @@ struct SettingsView: View {
                 Picker("Appearance", selection: $appearance) {
                     ForEach(AppearanceChoice.allCases) { Text($0.rawValue).tag($0) }
                 }
+            }
+
+            Section("Database") {
                 Button {
                     Task {
                         isSyncing = true
-                        await store.loadRestaurants()
+                        await store.refresh(force: true)
                         isSyncing = false
                     }
                 } label: {

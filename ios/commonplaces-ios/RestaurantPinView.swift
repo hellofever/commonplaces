@@ -39,6 +39,20 @@ final class RestaurantPinView: MKAnnotationView {
         iconView.tintColor = .white
         iconView.contentMode = .scaleAspectFit
         circle.addSubview(iconView)
+        installTap()
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+    }
+
+    // MapKit waits ~0.3s to rule out a double-tap zoom before selecting; our own tap
+    // recogniser on the view fires straight away.
+    var onTap: (() -> Void)?
+
+    @objc private func handleTap() { onTap?() }
+
+    private func installTap() {
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+        addGestureRecognizer(tap)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -59,6 +73,7 @@ final class RestaurantPinView: MKAnnotationView {
         circle.backgroundColor = color
         halo.backgroundColor = color.withAlphaComponent(0.4).cgColor
         iconView.image = Self.icon(named: pin.icon)
+        accessibilityLabel = pin.title
     }
 
     static func icon(named name: String?) -> UIImage? {
@@ -70,7 +85,7 @@ final class RestaurantPinView: MKAnnotationView {
         UIView.animate(withDuration: animated ? 0.15 : 0) {
             self.transform = selected ? CGAffineTransform(scaleX: 1.1, y: 1.1) : .identity
         }
-        selected ? startPulse() : stopPulse()
+        selected && !UIAccessibility.isReduceMotionEnabled ? startPulse() : stopPulse()
     }
 
     override func prepareForReuse() {

@@ -95,6 +95,7 @@ struct FiltersButton: View {
 
     var body: some View {
         GlassCircleButton(systemImage: "line.3.horizontal.decrease", label: "Filters", action: action)
+            .accessibilityValue(isActive ? "On" : "Off")
             .overlay(alignment: .topTrailing) {
                 if isActive {
                     Circle().fill(Color.accentColor).frame(width: 9, height: 9).offset(x: -10, y: 10)

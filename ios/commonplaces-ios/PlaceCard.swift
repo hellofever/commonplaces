@@ -37,7 +37,11 @@ struct PlaceCard: View {
                 moreButton.frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
-        .padding(24)
+        .padding(.horizontal, 24)
+        .padding(.top, 24)
+        // The sheet already adds the home-indicator space below, so keep this small to
+        // make the bottom gap look the same as the top.
+        .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -59,7 +63,7 @@ struct PlaceCard: View {
             Text(restaurant.name)
                 .font(.title3.bold())
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 10)
+                .padding(.top, 12)
             iconButton(isCentered ? "location.fill" : "location", active: isCentered, label: "Centre on place", action: onLocate)
             iconButton(restaurant.isFavourite ? "star.fill" : "star", active: restaurant.isFavourite, label: "Favourite", action: onToggleFavourite)
             iconButton("xmark", active: false, label: "Close", action: onClose)
@@ -71,7 +75,7 @@ struct PlaceCard: View {
             Image(systemName: systemImage)
                 .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(active ? Color(uiColor: TypeColor.logoRed) : .secondary)
-                .frame(width: 44, height: 44)
+                .frame(width: 48, height: 48)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)

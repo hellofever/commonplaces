@@ -4,6 +4,7 @@ import SwiftUI
 struct CommonplacesApp: App {
     @State private var store = AppStore()
     @AppStorage("appearance") private var appearance = AppearanceChoice.system
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -13,6 +14,12 @@ struct CommonplacesApp: App {
                 .preferredColorScheme(appearance.colorScheme)
                 // Brand red is the app's primary colour (replaces iOS's default blue).
                 .tint(Color.accentColor)
+                // Coming back to the app: refresh unless the saved copy is still fresh.
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active, store.session != nil {
+                        Task { await store.refresh() }
+                    }
+                }
         }
     }
 }

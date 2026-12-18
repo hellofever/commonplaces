@@ -11,6 +11,8 @@ struct RestaurantMapView: UIViewRepresentable {
     // Height of whatever covers the bottom of the map (the place card), so a focused
     // pin lands in the middle of the space above it.
     var bottomInset: CGFloat = 0
+    // Height of the place card, used when focusing a pin even before the card is up.
+    var cardHeight: CGFloat = 0
     // Bump to re-centre on the selected place (the card's locate button).
     var focusRequest = 0
     var command: MapCommand?
@@ -18,6 +20,8 @@ struct RestaurantMapView: UIViewRepresentable {
     var style = MapStyleChoice.map
     var onSelect: (UUID?) -> Void = { _ in }
     var onUserMove: () -> Void = {}
+    /// Called once MapKit has drawn real tiles for the current destination.
+    var onRendered: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -27,6 +31,8 @@ struct RestaurantMapView: UIViewRepresentable {
         map.showsCompass = false
         map.isPitchEnabled = false
         map.isRotateEnabled = false
+        map.showsBuildings = false
+        map.preferredConfiguration = MapLook.standard()
         // Apple's own POIs stay visible but can't be tapped (web: clickableIcons=false).
         map.selectableMapFeatures = []
         map.register(RestaurantPinView.self, forAnnotationViewWithReuseIdentifier: RestaurantPinView.reuseID)
@@ -55,7 +61,7 @@ struct RestaurantMapView: UIViewRepresentable {
         func apply(_ style: MapStyleChoice, on map: MKMapView) {
             guard style != appliedStyle else { return }
             appliedStyle = style
-            map.preferredConfiguration = style == .satellite ? MKImageryMapConfiguration() : MKStandardMapConfiguration()
+            map.preferredConfiguration = style == .satellite ? MKImageryMapConfiguration() : MapLook.standard()
         }
 
         func run(_ command: MapCommand?, on map: MKMapView) {
@@ -116,7 +122,11 @@ struct RestaurantMapView: UIViewRepresentable {
         private func focus(on annotation: RestaurantAnnotation, map: MKMapView) {
             let rect = MapZoom.mapRect(center: annotation.coordinate, zoom: MapZoom.focus, in: map)
             let mapPointsPerScreenPoint = rect.width / max(map.bounds.width, 1)
-            let shift = Double(parent?.bottomInset ?? 0) / 2 * mapPointsPerScreenPoint
+            // Centre the pin in the open space between the notch/status bar and the card:
+            // move the map's centre down by half the difference of the two insets.
+            let topInset = map.safeAreaInsets.top
+            let shiftPoints = Double((parent?.cardHeight ?? 0) - topInset) / 2
+            let shift = shiftPoints * mapPointsPerScreenPoint
             let moved = MKMapRect(x: rect.origin.x, y: rect.origin.y + shift, width: rect.width, height: rect.height)
             map.setVisibleMapRect(moved, animated: true)
         }
@@ -171,9 +181,28 @@ struct RestaurantMapView: UIViewRepresentable {
             }
         }
 
+        private var renderedDestinationID: UUID?
+
+        func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
+            guard fullyRendered, let destination = parent?.destination,
+                  renderedDestinationID != destination.id else { return }
+            renderedDestinationID = destination.id
+            LaunchTimer.mark("map tiles rendered")
+            parent?.onRendered()
+            if let center = destination.coordinate {
+                MapSnapshot.makeIfMissing(
+                    for: destination,
+                    size: mapView.bounds.size,
+                    dark: mapView.traitCollection.userInterfaceStyle == .dark,
+                    region: MapZoom.region(center: center, zoom: MapZoom.destination, in: mapView)
+                )
+            }
+        }
+
         func recenterIfDestinationChanged(_ destination: Destination?, on map: MKMapView) {
             guard let destination, destination.id != centeredDestinationID else { return }
             centeredDestinationID = destination.id
+            renderedDestinationID = nil
             if let lat = destination.lat, let lng = destination.lng {
                 let center = CLLocationCoordinate2D(latitude: lat, longitude: lng)
                 map.setRegion(MapZoom.region(center: center, zoom: MapZoom.destination, in: map), animated: false)
@@ -184,12 +213,21 @@ struct RestaurantMapView: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
             if annotation is MKClusterAnnotation {
-                return mapView.dequeueReusableAnnotationView(
+                let view = mapView.dequeueReusableAnnotationView(
                     withIdentifier: MKMapViewDefaultClusterAnnotationViewReuseIdentifier, for: annotation)
+                (view as? ClusterView)?.onTap = { [weak self, weak mapView] in
+                    guard let self, let mapView, let cluster = view.annotation as? MKClusterAnnotation else { return }
+                    self.mapView(mapView, didSelect: cluster)
+                }
+                return view
             }
             guard let annotation = annotation as? RestaurantAnnotation else { return nil }
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: RestaurantPinView.reuseID, for: annotation)
             view.clusteringIdentifier = clusteringEnabled ? "restaurant" : nil
+            (view as? RestaurantPinView)?.onTap = { [weak mapView] in
+                guard let mapView, let annotation = view.annotation else { return }
+                mapView.selectAnnotation(annotation, animated: true)
+            }
             return view
         }
 
@@ -204,6 +242,9 @@ struct RestaurantMapView: UIViewRepresentable {
             }
             guard let cluster = annotation as? MKClusterAnnotation else { return }
             mapView.deselectAnnotation(cluster, animated: false)
+            // Our instant tap already zoomed; ignore MapKit's own (delayed) selection of it.
+            if -lastClusterZoom.timeIntervalSinceNow < 0.6 { return }
+            lastClusterZoom = .now
             pendingSpread = Spread(
                 origin: cluster.coordinate,
                 memberIDs: Set(cluster.memberAnnotations.compactMap { ($0 as? RestaurantAnnotation)?.id })
@@ -218,6 +259,7 @@ struct RestaurantMapView: UIViewRepresentable {
             let memberIDs: Set<UUID>
         }
         private var pendingSpread: Spread?
+        private var lastClusterZoom = Date.distantPast
         static let clusterZoomDuration = 0.3
         static let spreadDuration = 0.12
 
@@ -226,7 +268,7 @@ struct RestaurantMapView: UIViewRepresentable {
                 view.layer.removeAnimation(forKey: "opacity")
                 view.alpha = 1
             }
-            guard let spread = pendingSpread else { return }
+            guard let spread = pendingSpread, !UIAccessibility.isReduceMotionEnabled else { return }
             let origin = mapView.convert(spread.origin, toPointTo: mapView)
             for view in views {
                 guard let pin = view.annotation as? RestaurantAnnotation,
@@ -356,4 +398,20 @@ struct MapCommand {
     }
     let id = UUID()
     let kind: Kind
+}
+
+// The app's map look: roads and suburb/city names (always shown by MapKit), plus only
+// the points of interest that help you get around. Everything else (shops, other
+// restaurants, etc.) is hidden so our own pins stand out. 3D buildings off.
+enum MapLook {
+    static let pointsOfInterest = MKPointOfInterestFilter(including: [
+        .publicTransport, .parking, .park, .nationalPark,
+    ])
+
+    static func standard() -> MKStandardMapConfiguration {
+        let config = MKStandardMapConfiguration()
+        config.pointOfInterestFilter = pointsOfInterest
+        config.elevationStyle = .flat
+        return config
+    }
 }

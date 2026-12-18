@@ -29,13 +29,50 @@ struct TopBar: View {
     let onSearch: () -> Void
 
     var body: some View {
-        HStack {
+        HStack(spacing: 12) {
             GlassCircleButton(label: "Menu", action: onLogo) {
                 LogoMark().foregroundStyle(.primary).frame(width: 24, height: 24)
             }
-            Spacer()
+            Spacer(minLength: 0)
+            DestinationMenu()
+            Spacer(minLength: 0)
             GlassCircleButton(systemImage: "magnifyingglass", label: "Search", action: onSearch)
         }
+    }
+}
+
+// Centre of the top bar: the active destination, tap to switch (native menu).
+struct DestinationMenu: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        Menu {
+            Picker("Destination", selection: Binding(
+                get: { store.activeDestinationId },
+                set: { id in if let id { Task { await store.switchDestination(to: id) } } }
+            )) {
+                ForEach(store.destinations) { destination in
+                    Text(destination.name).tag(Optional(destination.id))
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(store.activeDestination?.name ?? "Destination")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 16)
+            .frame(height: 48)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityLabel("Destination")
+        .accessibilityValue(store.activeDestination?.name ?? "None")
     }
 }
 
