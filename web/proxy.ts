@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { supabaseAnonKey, supabaseUrl } from "@/lib/supabaseEnv";
+import { hasValidBearer } from "@/lib/bearerAuth";
 
 const LOGIN_PATH = "/login";
 
@@ -28,7 +29,10 @@ export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
   if (pathname.startsWith("/api/")) {
-    if (!signedIn) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    // Signed-out by cookie may still be the iOS app, which sends a bearer token.
+    if (!signedIn && !(await hasValidBearer(request))) {
+      return Response.json({ error: "Unauthorized" }, { status: 401 });
+    }
     return response;
   }
 
