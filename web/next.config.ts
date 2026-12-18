@@ -6,7 +6,7 @@ const nextConfig: NextConfig = {
   // a phone on the LAN gets a blank page: the initial HTML returns fine, but every JS
   // chunk the page then fetches to hydrate gets silently blocked. Dev-only, has no
   // effect on `next build`/production.
-  allowedDevOrigins: ["192.168.1.115"],
+  allowedDevOrigins: ["192.168.1.115", "192.168.8.115"],
   env: {
     // Vercel injects VERCEL_GIT_COMMIT_SHA (unprefixed) into the build environment on
     // every deploy regardless of the dashboard's "Automatically expose System
