@@ -64,9 +64,14 @@ struct PlaceCard: View {
                 .font(.title3.bold())
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 12)
-            iconButton(isCentered ? "location.fill" : "location", active: isCentered, label: "Centre on place", action: onLocate)
-            iconButton(restaurant.isFavourite ? "star.fill" : "star", active: restaurant.isFavourite, label: "Favourite", action: onToggleFavourite)
-            iconButton("xmark", active: false, label: "Close", action: onClose)
+            // Three 48pt hit areas, touching, to keep the header compact.
+            HStack(spacing: 0) {
+                iconButton(isCentered ? "location.fill" : "location", active: isCentered, label: "Centre on place", action: onLocate)
+                iconButton(restaurant.isFavourite ? "star.fill" : "star", active: restaurant.isFavourite, label: "Favourite", action: onToggleFavourite)
+                iconButton("xmark", active: false, label: "Close", action: onClose)
+            }
+            // Let the last button's hit area run into the card's side padding.
+            .padding(.trailing, -12)
         }
     }
 

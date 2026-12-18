@@ -42,6 +42,13 @@ struct MapScreen: View {
     @State private var showSearch = false
     @State private var showNav = false
     @State private var showAdd = false
+    @State private var editingID: UUID?
+    @State private var sheetHeight: CGFloat = 0
+
+    private var detailOpacity: Double {
+        // Follows the live height both ways, so it also fades out as you drag down.
+        return min(max(Double(sheetHeight - cardHeight) / 240, 0), 1)
+    }
     @State private var mapRendered = false
     @Environment(\.colorScheme) private var colorScheme
 
@@ -179,10 +186,41 @@ struct MapScreen: View {
             message = nil
         }
         .sheet(isPresented: Binding(
-            get: { selected != nil || showSearch || showAdd },
-            set: { if !$0 { selectedID = nil; showSearch = false; showAdd = false } }
+            get: { selected != nil || showSearch || showAdd || editingID != nil },
+            set: { if !$0 { selectedID = nil; showSearch = false; showAdd = false; editingID = nil } }
         )) {
-            if showAdd {
+            if let editingID, let restaurant = store.restaurants.first(where: { $0.id == editingID }) {
+                // Edit uses the Add place form in the same sheet, plus Delete.
+                NavigationStack {
+                    PlaceForm(
+                        draft: PlaceDraft(restaurant),
+                        editingId: editingID,
+                        onSaved: { id in
+                            self.editingID = nil
+                            detent = compactDetent
+                            selectedID = id
+                        },
+                        onDeleted: {
+                            self.editingID = nil
+                            selectedID = nil
+                        }
+                    )
+                    .navigationTitle("Edit place")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button("Cancel") {
+                                self.editingID = nil
+                                detent = compactDetent
+                                selectedID = restaurant.id
+                            }
+                        }
+                    }
+                }
+                .task { await store.loadTagOptions() }
+                .presentationDetents([compactDetent, .large], selection: $detent)
+                .presentationDragIndicator(.visible)
+            } else if showAdd {
                 AddPlaceFlow(
                     onSaved: { id in
                         // Same sheet: shrink from the form to the new place's card.
@@ -216,6 +254,9 @@ struct MapScreen: View {
                         restaurant: restaurant,
                         isCentered: isCentered,
                         onLocate: {
+                            // From the full detail sheet, shrink back to the card so the
+                            // place is visible on the map above it.
+                            if isExpanded { withAnimation { detent = compactDetent } }
                             focusRequest += 1
                             isCentered = true
                         },
@@ -234,8 +275,19 @@ struct MapScreen: View {
                         cardHeight = height
                         if wasCompact { detent = compactDetent }
                     }
-                    PlaceDetail(restaurant: restaurant)
+                    PlaceDetail(restaurant: restaurant, onEdit: {
+                        // Same sheet: the detail view turns into the edit form.
+                        detent = .large
+                        editingID = restaurant.id
+                        selectedID = nil
+                    })
+                    // Invisible at card size, fading in as the sheet is pulled up
+                    // (fully visible ~240pt above card height), like Apple Maps.
+                    .opacity(detailOpacity)
+                    .accessibilityHidden(!isExpanded)
                 }
+                // The sheet's live height while dragging drives the details' fade.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sheetHeight = $0 }
                 .scrollDisabled(!isExpanded)
                 .scrollBounceBehavior(.basedOnSize)
                 // One sheet, two heights: the small card and the full detail view.
@@ -269,7 +321,8 @@ struct MapScreen: View {
     }
 
     private func openSheet(_ present: @escaping () -> Void) {
-        guard selectedID != nil || showSearch || showAdd else { present(); return }
+        guard selectedID != nil || showSearch || showAdd || editingID != nil else { present(); return }
+        editingID = nil
         selectedID = nil
         showSearch = false
         showAdd = false

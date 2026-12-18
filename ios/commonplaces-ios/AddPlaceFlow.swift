@@ -189,17 +189,46 @@ struct PlaceDraft {
     }
 }
 
+extension PlaceDraft {
+    /// Prefills the form with a saved place (edit flow).
+    init(_ r: Restaurant) {
+        self.init(
+            name: r.name,
+            address: r.address ?? "",
+            lat: r.lat,
+            lng: r.lng,
+            phone: r.phone ?? "",
+            website: r.website ?? "",
+            priceLevel: r.priceLevel,
+            openingHours: r.openingHours,
+            googlePlaceId: r.googlePlaceId,
+            notes: r.notes ?? "",
+            typeIds: r.types.map(\.id),
+            tagIds: r.tags.map(\.id),
+            areaIds: r.areas.map(\.id),
+            primaryTypeId: r.primaryTag?.id
+        )
+    }
+}
+
 struct PlaceForm: View {
     @Environment(AppStore.self) private var store
     @State private var draft: PlaceDraft
     let onSaved: (UUID) -> Void
+    /// Set when editing an existing place: saving updates it, and Delete appears.
+    var editingId: UUID?
+    var onDeleted: () -> Void = {}
 
-    init(draft: PlaceDraft, onSaved: @escaping (UUID) -> Void) {
+    init(draft: PlaceDraft, editingId: UUID? = nil, onSaved: @escaping (UUID) -> Void, onDeleted: @escaping () -> Void = {}) {
         _draft = State(initialValue: draft)
+        self.editingId = editingId
         self.onSaved = onSaved
+        self.onDeleted = onDeleted
     }
     @State private var saving = false
     @State private var error: String?
+    @State private var confirmingDelete = false
+    @State private var deleting = false
 
     private func options(_ kind: TagKind) -> [Tag] { store.tagOptions.filter { $0.kind == kind } }
 
@@ -264,9 +293,22 @@ struct PlaceForm: View {
                     Text("Needs a name, 1–3 types and at least one area.")
                 }
             }
+
+            if editingId != nil {
+                Section {
+                    Button("Delete place", role: .destructive) { confirmingDelete = true }
+                        .frame(maxWidth: .infinity)
+                        .disabled(deleting)
+                }
+            }
         }
         // Floats over the form's bottom edge; the form scrolls underneath it.
         .safeAreaInset(edge: .bottom) { saveButton }
+        .confirmationDialog("Delete \(draft.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete place", role: .destructive) { Task { await delete() } }
+        } message: {
+            Text("This removes it and its photos for everyone. It can't be undone.")
+        }
     }
 
     private var saveButton: some View {
@@ -277,6 +319,18 @@ struct PlaceForm: View {
         .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
+    }
+
+    private func delete() async {
+        guard let editingId else { return }
+        deleting = true
+        defer { deleting = false }
+        do {
+            try await store.deleteRestaurant(editingId)
+            onDeleted()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func save() async {
@@ -303,8 +357,13 @@ struct PlaceForm: View {
             notes: blankToNil(draft.notes)
         )
         do {
-            let id = try await store.addRestaurant(new, tagIds: draft.typeIds + draft.tagIds + draft.areaIds)
-            onSaved(id)
+            let tagIds = draft.typeIds + draft.tagIds + draft.areaIds
+            if let editingId {
+                try await store.saveRestaurant(editingId, new, tagIds: tagIds)
+                onSaved(editingId)
+            } else {
+                onSaved(try await store.addRestaurant(new, tagIds: tagIds))
+            }
         } catch {
             self.error = error.localizedDescription
         }

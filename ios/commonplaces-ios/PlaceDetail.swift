@@ -5,6 +5,7 @@ import SwiftUI
 struct PlaceDetail: View {
     @Environment(AppStore.self) private var store
     let restaurant: Restaurant
+    var onEdit: () -> Void = {}
     @State private var photoURLs: [URL] = []
 
     var body: some View {
@@ -70,6 +71,9 @@ struct PlaceDetail: View {
                     Text(notes).italic().foregroundStyle(.secondary)
                 }
             }
+
+            SecondaryButton("Edit place", systemImage: "pencil", action: onEdit)
+                .padding(.top, 8)
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 32)

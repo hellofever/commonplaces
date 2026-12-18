@@ -362,4 +362,47 @@ final class AppStore {
         await loadRestaurants()
         return row.id
     }
+
+    // MARK: Editing places
+
+    /// Updates a saved place (scalar columns + tags), like the web edit form. The
+    /// favourite flag isn't touched, so saving can't clobber it.
+    func saveRestaurant(_ id: UUID, _ fields: NewRestaurant, tagIds: [UUID]) async throws {
+        try await supabase
+            .from("restaurants")
+            .update(fields)
+            .eq("id", value: id.uuidString)
+            .execute()
+        try await supabase
+            .rpc("replace_restaurant_tags", params: ReplaceTagsParams(p_restaurant_id: id, p_tag_ids: tagIds))
+            .execute()
+        await loadRestaurants()
+    }
+
+    /// Deletes a place. Its photo rows go with it (cascade); the image files are
+    /// removed from storage too, which the web doesn't do yet.
+    func deleteRestaurant(_ id: UUID) async throws {
+        let photos: [PhotoRow] = (try? await supabase
+            .from("restaurant_photos")
+            .select("storage_path")
+            .eq("restaurant_id", value: id.uuidString)
+            .execute()
+            .value) ?? []
+        try await supabase
+            .from("restaurants")
+            .delete()
+            .eq("id", value: id.uuidString)
+            .execute()
+        if !photos.isEmpty {
+            _ = try? await supabase.storage
+                .from("restaurant-photos")
+                .remove(paths: photos.map(\.storagePath))
+        }
+        photoURLCache[id] = nil
+        restaurants.removeAll { $0.id == id }
+        if let destinationId = activeDestinationId {
+            restaurantCache[destinationId]?.removeAll { $0.id == id }
+            DiskCache.markStale(DiskCache.restaurantsFile(destinationId))
+        }
+    }
 }
