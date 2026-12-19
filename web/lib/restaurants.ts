@@ -11,15 +11,25 @@ import { supabase } from "./supabase";
 import type { Tag } from "./tags";
 import type { Restaurant, RestaurantInput } from "./types";
 
+// Columns named explicitly (not *) so new jsonb columns never silently join every
+// download.
 const RESTAURANT_SELECT = `
-  *,
+  id, name, primary_tag_id, lat, lng, address, phone, website, price_level, opening_hours,
+  google_place_id, notes, photo_url, is_favourite, destination_id, created_at, updated_at,
+  listing:restaurant_listings(pending, checked_at),
   primary_tag:tags!restaurants_primary_tag_id_fkey(id, kind, name, color, icon),
   restaurant_tags(tag:tags(id, kind, name, color, icon)),
   photo_count:restaurant_photos(count)
 `;
 
+interface RawListing {
+  pending: ListingSnapshot | null;
+  checked_at: string | null;
+}
+
 interface RawRestaurantRow {
   restaurant_tags?: { tag: Tag }[];
+  listing?: RawListing | RawListing[] | null;
   primary_tag?: Tag | null;
   photo_count?: { count: number }[];
   [key: string]: unknown;
@@ -27,9 +37,16 @@ interface RawRestaurantRow {
 
 function normalize(row: RawRestaurantRow): Restaurant {
   const allTags = (row.restaurant_tags ?? []).map((rt) => rt.tag);
-  const { restaurant_tags: _restaurantTags, primary_tag, photo_count, ...rest } = row;
+  const { restaurant_tags: _restaurantTags, primary_tag, photo_count, listing: rawListing, ...rest } = row;
+  // One-to-one embed: an object (or null); tolerate a one-item array.
+  const listing = Array.isArray(rawListing) ? rawListing[0] : rawListing;
   return {
-    ...(rest as Omit<Restaurant, "primaryTag" | "types" | "tags" | "areas" | "photo_count">),
+    ...(rest as Omit<
+      Restaurant,
+      "primaryTag" | "types" | "tags" | "areas" | "photo_count" | "listing_pending" | "listing_checked_at"
+    >),
+    listing_pending: listing?.pending ?? null,
+    listing_checked_at: listing?.checked_at ?? null,
     primaryTag: primary_tag ?? null,
     photo_count: photo_count?.[0]?.count ?? 0,
     types: allTags.filter((t) => t.kind === "type"),
@@ -45,6 +62,13 @@ export async function fetchRestaurants(destinationId: string): Promise<Restauran
     .eq("destination_id", destinationId)
     .order("name", { ascending: true });
 
+  if (error) throw error;
+  return (data as unknown as RawRestaurantRow[]).map(normalize);
+}
+
+/** A handful of places by id (realtime updates): the rows that still exist. */
+export async function fetchRestaurantsByIds(ids: string[]): Promise<Restaurant[]> {
+  const { data, error } = await supabase.from("restaurants").select(RESTAURANT_SELECT).in("id", ids);
   if (error) throw error;
   return (data as unknown as RawRestaurantRow[]).map(normalize);
 }
@@ -166,32 +190,50 @@ export async function fetchListing(placeId: string): Promise<ListingSnapshot> {
   return snapshotFromDetails((await res.json()) as PlaceDetailsResponse);
 }
 
-/**
- * Checks a place's listing and records the result: listing_update is set when Google's
- * data differs from the last accepted snapshot (or, for places without one yet, from the
- * place's own fields). Returns the changed fields.
- */
-export async function checkListing(r: Restaurant): Promise<ListingField[]> {
-  if (!r.google_place_id) return [];
-  const next = await fetchListing(r.google_place_id);
-  const changed = diffListing(r.listing_snapshot ?? r, next);
-  const patch: Record<string, unknown> = {
-    listing_checked_at: new Date().toISOString(),
-    listing_update: changed.length > 0 ? next : null,
-  };
-  // First check with nothing to review: this becomes the baseline.
-  if (!r.listing_snapshot && changed.length === 0) patch.listing_snapshot = next;
-  const { error } = await supabase.from("restaurants").update(patch).eq("id", r.id);
+async function fetchListingSnapshot(restaurantId: string): Promise<ListingSnapshot | null> {
+  const { data, error } = await supabase
+    .from("restaurant_listings")
+    .select("snapshot")
+    .eq("restaurant_id", restaurantId)
+    .maybeSingle();
   if (error) throw error;
-  return changed;
+  return (data?.snapshot as ListingSnapshot | null) ?? null;
+}
+
+export interface ListingCheckResult {
+  changed: ListingField[];
+  pending: ListingSnapshot | null;
+  checkedAt: string;
+}
+
+/**
+ * Checks a place's listing and records the result in restaurant_listings: pending is
+ * set when Google's data differs from the last accepted snapshot (or, for places
+ * without one yet, from the place's own fields). Kept off the restaurants row so a
+ * check doesn't fire realtime updates for everyone.
+ */
+export async function checkListing(r: Restaurant): Promise<ListingCheckResult> {
+  const checkedAt = new Date().toISOString();
+  if (!r.google_place_id) return { changed: [], pending: null, checkedAt };
+  const [next, baseline] = await Promise.all([fetchListing(r.google_place_id), fetchListingSnapshot(r.id)]);
+  const changed = diffListing(baseline ?? r, next);
+  const pending = changed.length > 0 ? next : null;
+  const row: Record<string, unknown> = { restaurant_id: r.id, pending, checked_at: checkedAt };
+  // First check with nothing to review: this becomes the baseline.
+  if (!baseline && changed.length === 0) row.snapshot = next;
+  const { error } = await supabase.from("restaurant_listings").upsert(row, { onConflict: "restaurant_id" });
+  if (error) throw error;
+  return { changed, pending, checkedAt };
 }
 
 /** The person reviewed this listing (applied or not): it becomes the new baseline. */
 export async function acknowledgeListing(id: string, snapshot: ListingSnapshot): Promise<void> {
   const { error } = await supabase
-    .from("restaurants")
-    .update({ listing_snapshot: snapshot, listing_update: null, listing_checked_at: new Date().toISOString() })
-    .eq("id", id);
+    .from("restaurant_listings")
+    .upsert(
+      { restaurant_id: id, snapshot, pending: null, checked_at: new Date().toISOString() },
+      { onConflict: "restaurant_id" }
+    );
   if (error) throw error;
 }
 

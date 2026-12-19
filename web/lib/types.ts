@@ -22,9 +22,10 @@ export interface Restaurant {
   photo_url: string | null;
   is_favourite: boolean;
   destination_id: string;
-  // Google listing tracking (0014); see lib/listing.ts.
-  listing_snapshot: ListingSnapshot | null;
-  listing_update: ListingSnapshot | null;
+  // Google listing tracking (restaurant_listings, 0014); see lib/listing.ts. Only the
+  // pending update and check time come with the list; the accepted snapshot is fetched
+  // when a check needs it.
+  listing_pending: ListingSnapshot | null;
   listing_checked_at: string | null;
   created_at: string;
   updated_at: string;

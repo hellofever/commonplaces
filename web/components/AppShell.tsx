@@ -5,7 +5,15 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import type { Session } from "@supabase/supabase-js";
 import { CircleNotch } from "@phosphor-icons/react";
 import { supabase } from "@/lib/supabase";
-import { fetchRestaurants } from "@/lib/restaurants";
+import { fetchRestaurants, fetchRestaurantsByIds } from "@/lib/restaurants";
+import { clearAllCaches, readCache, writeCache } from "@/lib/localCache";
+import {
+  fetchSyncState,
+  placesVersion,
+  settingsVersion,
+  type SavedVersions,
+  type SyncState,
+} from "@/lib/syncState";
 import { fetchTags, type Tag, type TagKind } from "@/lib/tags";
 import { fetchDestinations, type Destination } from "@/lib/destinations";
 import { getLastDestinationId, setLastDestinationId } from "@/lib/preferences";
@@ -146,7 +154,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, s) => setSession(s));
+    } = supabase.auth.onAuthStateChange((event, s) => {
+      // The saved copy of the data belongs to the account: drop it on sign-out.
+      if (event === "SIGNED_OUT") clearAllCaches();
+      setSession(s);
+    });
     return () => subscription.unsubscribe();
   }, []);
 
@@ -160,66 +172,132 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Keyed by session.user.id so a different user signing in on the same browser
   // (shared device) always mounts a fresh AuthenticatedShell instance instead of
   // reusing one whose cache belongs to the previous account.
-  return <AuthenticatedShell key={session.user.id}>{children}</AuthenticatedShell>;
+  return (
+    <AuthenticatedShell key={session.user.id} userId={session.user.id}>
+      {children}
+    </AuthenticatedShell>
+  );
 }
 
-function AuthenticatedShell({ children }: { children: React.ReactNode }) {
+// What the last visit saved for this account (lib/localCache.ts), read once on mount.
+interface SavedStart {
+  destinations: Destination[] | null;
+  types: Tag[] | null;
+  // undefined: never saved. null: saved, and the account has no settings row.
+  settings: UserSettings | null | undefined;
+  syncedAt: string | null;
+  versions: SavedVersions;
+}
+
+function readSavedStart(userId: string): SavedStart {
+  const settings = readCache<{ value: UserSettings | null }>(userId, "settings");
+  return {
+    destinations: readCache<Destination[]>(userId, "destinations"),
+    types: readCache<Tag[]>(userId, "types"),
+    settings: settings ? settings.value : undefined,
+    syncedAt: readCache<string>(userId, "syncedAt"),
+    versions: readCache<SavedVersions>(userId, "versions") ?? { places: {}, destinationTags: {} },
+  };
+}
+
+// Same order as the initial pick below: URL, account, this device, oldest.
+function pickStartDestination(start: SavedStart, destinationParam: string | null): string | null {
+  const list = start.destinations ?? [];
+  const exists = (id: string | null | undefined): id is string => !!id && list.some((d) => d.id === id);
+  if (exists(destinationParam)) return destinationParam;
+  if (exists(start.settings?.lastDestinationId)) return start.settings!.lastDestinationId;
+  const local = getLastDestinationId();
+  if (exists(local)) return local;
+  return list[0]?.id ?? null;
+}
+
+function AuthenticatedShell({ userId, children }: { userId: string; children: React.ReactNode }) {
   const [sheet, setSheet] = useState<SheetState>(null);
   const isAddSheet = sheet?.kind === "add" || sheet?.kind === "add-inline";
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const destinationParam = searchParams.get("destination");
 
-  const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
+  // With a saved copy, everything below starts from it and the map shows at once; the
+  // network only fills in what changed (see checkForChanges).
+  const [start] = useState(() => {
+    const saved = readSavedStart(userId);
+    const destinationId = saved.destinations && saved.types ? pickStartDestination(saved, destinationParam) : null;
+    const places = destinationId ? readCache<Restaurant[]>(userId, `places:${destinationId}`) : null;
+    const destinationTags = destinationId
+      ? readCache<{ tags: Tag[]; areas: Tag[] }>(userId, `tags:${destinationId}`)
+      : null;
+    return { saved, destinationId, places, destinationTags };
+  });
+
+  const [restaurants, setRestaurants] = useState<Restaurant[]>(start.places ?? []);
   const [lastPatchedRestaurant, setLastPatchedRestaurant] = useState<Restaurant | null>(null);
-  const [types, setTypes] = useState<Tag[]>([]);
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [areas, setAreas] = useState<Tag[]>([]);
-  const [destinations, setDestinations] = useState<Destination[]>([]);
+  const [types, setTypes] = useState<Tag[]>(start.saved.types ?? []);
+  const [tags, setTags] = useState<Tag[]>(start.destinationTags?.tags ?? []);
+  const [areas, setAreas] = useState<Tag[]>(start.destinationTags?.areas ?? []);
+  const [destinations, setDestinations] = useState<Destination[]>(start.saved.destinations ?? []);
   const [restaurantsError, setRestaurantsError] = useState(false);
   const [tagsError, setTagsError] = useState(false);
   const [destinationsError, setDestinationsError] = useState(false);
-  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
-  // Two-stage bootstrap: destinations+types load first (no destination dependency --
-  // type is one taxonomy shared by every destination), then restaurants and the active
-  // destination's own tags/area load once activeDestinationId is resolved -- see the
-  // effects below. initialLoadDone only flips once both stages have completed once.
-  const [destinationsAndTypesLoaded, setDestinationsAndTypesLoaded] = useState(false);
-  const [initialLoadDone, setInitialLoadDone] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(
+    start.saved.syncedAt ? new Date(start.saved.syncedAt) : null
+  );
+  // Two-stage bootstrap: destinations+types first, then the active destination's
+  // places and tags once activeDestinationId is resolved. Both are already done when
+  // the saved copy has them.
+  const [destinationsAndTypesLoaded, setDestinationsAndTypesLoaded] = useState(
+    Boolean(start.saved.destinations && start.saved.types)
+  );
+  const [initialLoadDone, setInitialLoadDone] = useState(Boolean(start.destinationId && start.places));
   const [destinationSwitching, setDestinationSwitching] = useState(false);
 
   // Account-level settings (lib/userSettings.ts): undefined while loading, null when
-  // there's nothing saved (or it couldn't be loaded). Refetched whenever the app comes
-  // back to the foreground, so a change made on another device shows up here without a
-  // reload -- clustering/appearance get applied by AccountSettingsSync; the destination
-  // is only used for the initial pick below, never to yank the map mid-session.
-  const [accountSettings, setAccountSettings] = useState<UserSettings | null | undefined>(undefined);
+  // there's nothing saved (or it couldn't be loaded). Clustering/appearance get applied
+  // by AccountSettingsSync; the destination is only used for the initial pick below,
+  // never to yank the map mid-session.
+  const [accountSettings, setAccountSettings] = useState<UserSettings | null | undefined>(start.saved.settings);
+
+  // Versions of the saved copy (lib/syncState.ts), kept in a ref and mirrored to storage.
+  const versionsRef = useRef<SavedVersions>(start.saved.versions);
+  function saveVersions(change: (v: SavedVersions) => void) {
+    change(versionsRef.current);
+    writeCache(userId, "versions", versionsRef.current);
+  }
+
+  function markSynced() {
+    const now = new Date();
+    setLastSyncedAt(now);
+    writeCache(userId, "syncedAt", now.toISOString());
+  }
+
+  async function loadSettings(state: SyncState | null) {
+    const s = await fetchUserSettings();
+    setAccountSettings(s);
+    writeCache(userId, "settings", { value: s });
+    saveVersions((v) => {
+      v.settings = state ? settingsVersion(state) : undefined;
+    });
+  }
+
+  // First visit only (nothing saved): a hung settings request mustn't hold the app on
+  // its loading screen, so after 4s carry on with this device's values.
   useEffect(() => {
+    if (start.saved.settings !== undefined) return;
     let cancelled = false;
-    const load = () => {
-      // A hung request mustn't hold the app on its loading screen: after 4s carry on
-      // with this device's values (a late response still applies when it lands).
-      const timeout = setTimeout(() => {
-        if (!cancelled) setAccountSettings((s) => (s === undefined ? null : s));
-      }, 4000);
-      fetchUserSettings()
-        .then((s) => {
-          if (!cancelled) setAccountSettings(s);
-        })
-        .finally(() => clearTimeout(timeout));
-    };
-    load();
-    const onVisible = () => {
-      if (document.visibilityState === "visible") load();
-    };
-    document.addEventListener("visibilitychange", onVisible);
+    const timeout = setTimeout(() => {
+      if (!cancelled) setAccountSettings((s) => (s === undefined ? null : s));
+    }, 4000);
+    fetchSyncState()
+      .then((state) => loadSettings(state))
+      .finally(() => clearTimeout(timeout));
     return () => {
       cancelled = true;
-      document.removeEventListener("visibilitychange", onVisible);
+      clearTimeout(timeout);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const destinationParam = searchParams.get("destination");
   // Falls back to the last destination this account was on (any device), then this
   // device's own last one, then the oldest -- each only if that id still refers to a
   // destination that exists (it may have been deleted since, or nothing's saved yet).
@@ -239,12 +317,11 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
   // page load until some unrelated history mutation "wakes" the router back up --
   // after which it works again until the next reload. Rather than chase that, the app
   // no longer depends on the URL update succeeding at all.
-  const [activeDestinationId, setActiveDestinationId] = useState<string | null>(null);
+  const [activeDestinationId, setActiveDestinationId] = useState<string | null>(start.destinationId);
   const activeDestination = destinations.find((d) => d.id === activeDestinationId) ?? null;
 
   // Resolve the initial destination once, the first time destinations/URL/localStorage
-  // give us something to work with -- mirrors the old URL-param-then-last-used-then-
-  // oldest fallback chain, but only runs while nothing's been picked yet this session.
+  // give us something to work with (already done when the saved copy had one).
   useEffect(() => {
     // Waits for the account settings too (bounded by their 4s timeout), so the app
     // doesn't open on this device's stale destination and then jump.
@@ -252,18 +329,19 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
     const initial = destinationParam ?? fallbackDestinationId;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (initial) setActiveDestinationId(initial);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeDestinationId, destinationsAndTypesLoaded, destinationParam, fallbackDestinationId, accountSettings]);
 
-  // Per-destination restaurant cache, so switching back to a destination already
-  // visited this session renders instantly from cache instead of waiting on a fresh
-  // network round trip -- syncRestaurants still runs in the background to refresh it.
-  // A ref (not state) since writing it must never itself trigger a render.
-  const restaurantCacheRef = useRef<Map<string, Restaurant[]>>(new Map());
-  // Same pattern for the active destination's own Tags/Area lists, now that those are
-  // scoped per destination too -- see syncDestinationTags below.
-  const tagsCacheRef = useRef<Map<string, Tag[]>>(new Map());
-  const areasCacheRef = useRef<Map<string, Tag[]>>(new Map());
+  // Per-destination caches, so switching back to a destination already visited renders
+  // instantly. Refs (not state) since writing them must never itself trigger a render.
+  const restaurantCacheRef = useRef<Map<string, Restaurant[]>>(
+    new Map(start.destinationId && start.places ? [[start.destinationId, start.places]] : [])
+  );
+  const tagsCacheRef = useRef<Map<string, Tag[]>>(
+    new Map(start.destinationId && start.destinationTags ? [[start.destinationId, start.destinationTags.tags]] : [])
+  );
+  const areasCacheRef = useRef<Map<string, Tag[]>>(
+    new Map(start.destinationId && start.destinationTags ? [[start.destinationId, start.destinationTags.areas]] : [])
+  );
   // Lets in-flight async calls (fetch responses, Realtime callbacks) check whether the
   // destination they were fetching for is still the active one by the time they
   // resolve, so a slow response for a destination the user already switched away from
@@ -273,16 +351,9 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
     activeDestinationIdRef.current = activeDestinationId;
   }, [activeDestinationId]);
 
-  // Remember this destination as the one to land on next time (next tab switch,
-  // reload, or sign-in on this device) -- runs for every change, including the
-  // canonicalization effect's own first write, so it stays current even if the
-  // previously-remembered destination was deleted out from under it.
-  // Also saved to the account, so every other device (including the iOS Home Screen
-  // app, which has its own localStorage) opens here next time.
-  // Saves only when the active destination itself changes -- a refetched account value
-  // (another device's newer choice, seen on foregrounding) must not be overwritten by
-  // this device just for being open. The very first pick skips the save when it simply
-  // came from the account.
+  // Remember this destination as the one to land on next time, here and on the account
+  // (so other devices, including the iOS app, open here too). Saves only when the active
+  // destination itself changes, and skips the save when it simply came from the account.
   const accountDestinationRef = useRef(accountDestinationId);
   useEffect(() => {
     accountDestinationRef.current = accountDestinationId;
@@ -294,83 +365,182 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
     void saveUserSettings({ lastDestinationId: activeDestinationId });
   }, [activeDestinationId]);
 
-  async function syncRestaurants(destinationId: string | null = activeDestinationId) {
+  function setPlaces(destinationId: string, rows: Restaurant[]) {
+    restaurantCacheRef.current.set(destinationId, rows);
+    writeCache(userId, `places:${destinationId}`, rows);
+    if (destinationId === activeDestinationIdRef.current) {
+      setRestaurants(rows);
+      setRestaurantsError(false);
+    }
+  }
+
+  // Each sync* downloads one kind of data and records which server version it matches.
+  // Called without a state (Sheet edits, "Sync now"), it reads one first, so the saved
+  // version can never claim more than the download has.
+  async function syncRestaurants(
+    destinationId: string | null = activeDestinationId,
+    state?: SyncState | null
+  ) {
     if (!destinationId) return;
+    const s = state === undefined ? await fetchSyncState() : state;
     try {
-      const data = await fetchRestaurants(destinationId);
-      restaurantCacheRef.current.set(destinationId, data);
-      if (destinationId === activeDestinationIdRef.current) {
-        setRestaurants(data);
-        setRestaurantsError(false);
-      }
-      setLastSyncedAt(new Date());
+      setPlaces(destinationId, await fetchRestaurants(destinationId));
+      saveVersions((v) => {
+        v.places[destinationId] = s ? placesVersion(s, destinationId) : undefined;
+      });
+      markSynced();
     } catch (err) {
       console.error(err);
       if (destinationId === activeDestinationIdRef.current) setRestaurantsError(true);
     }
   }
 
-  // Type is one taxonomy shared by every destination -- fetched once, no destination
-  // dependency.
-  async function syncTypes() {
+  // Realtime: a few places changed. Fetch just those rows instead of the destination.
+  async function syncRestaurantRows(destinationId: string, ids: string[], state: SyncState) {
+    try {
+      const rows = await fetchRestaurantsByIds(ids);
+      const idSet = new Set(ids);
+      const next = (restaurantCacheRef.current.get(destinationId) ?? []).filter((r) => !idSet.has(r.id));
+      next.push(...rows.filter((r) => r.destination_id === destinationId));
+      next.sort((a, b) => a.name.localeCompare(b.name));
+      setPlaces(destinationId, next);
+      saveVersions((v) => {
+        v.places[destinationId] = placesVersion(state, destinationId);
+      });
+      markSynced();
+    } catch (err) {
+      console.error(err);
+      await syncRestaurants(destinationId, state);
+    }
+  }
+
+  // Type is one taxonomy shared by every destination.
+  async function syncTypes(state?: SyncState | null) {
+    const s = state === undefined ? await fetchSyncState() : state;
     try {
       const ty = await fetchTags("type");
       setTypes(ty);
+      writeCache(userId, "types", ty);
+      saveVersions((v) => {
+        v.types = s?.tags ?? undefined;
+      });
       setTagsError(false);
-      setLastSyncedAt(new Date());
+      markSynced();
     } catch (err) {
       console.error(err);
       setTagsError(true);
     }
   }
 
-  // Tags/Area are scoped to a single destination -- mirrors syncRestaurants' cache +
-  // staleness-guard pattern so a destination switch never flashes the previous
-  // destination's values while the fresh fetch is in flight.
-  async function syncDestinationTags(destinationId: string | null = activeDestinationId) {
+  // Tags/Area are scoped to a single destination -- same cache + staleness guard as
+  // places, so a switch never flashes the previous destination's values.
+  async function syncDestinationTags(
+    destinationId: string | null = activeDestinationId,
+    state?: SyncState | null
+  ) {
     if (!destinationId) return;
+    const s = state === undefined ? await fetchSyncState() : state;
     try {
       const [ta, a] = await Promise.all([fetchTags("tags", destinationId), fetchTags("area", destinationId)]);
       tagsCacheRef.current.set(destinationId, ta);
       areasCacheRef.current.set(destinationId, a);
+      writeCache(userId, `tags:${destinationId}`, { tags: ta, areas: a });
+      saveVersions((v) => {
+        v.destinationTags[destinationId] = s?.tags ?? undefined;
+      });
       if (destinationId === activeDestinationIdRef.current) {
         setTags(ta);
         setAreas(a);
         setTagsError(false);
       }
-      setLastSyncedAt(new Date());
+      markSynced();
     } catch (err) {
       console.error(err);
       if (destinationId === activeDestinationIdRef.current) setTagsError(true);
     }
   }
 
-  // Combined refresh for consumers that just want "everything tag-related, current
-  // destination" -- Settings' "Sync now", and Realtime tag-change handling below.
-  async function syncTags() {
-    await Promise.all([syncTypes(), syncDestinationTags()]);
+  // Everything tag-related for the current destination (Settings, Sheet edits).
+  async function syncTags(state?: SyncState | null) {
+    const s = state === undefined ? await fetchSyncState() : state;
+    await Promise.all([syncTypes(s), syncDestinationTags(activeDestinationIdRef.current, s)]);
   }
 
-  async function syncDestinations() {
+  async function syncDestinations(state?: SyncState | null) {
+    const s = state === undefined ? await fetchSyncState() : state;
     try {
       const data = await fetchDestinations();
       setDestinations(data);
+      writeCache(userId, "destinations", data);
+      saveVersions((v) => {
+        v.destinations = s?.destinations ?? undefined;
+      });
       setDestinationsError(false);
-      setLastSyncedAt(new Date());
+      markSynced();
     } catch (err) {
       console.error(err);
       setDestinationsError(true);
     }
   }
 
+  // Settings' "Sync now": download everything, whatever the versions say.
   async function syncNow() {
-    await Promise.all([syncRestaurants(), syncTags(), syncDestinations()]);
+    const s = await fetchSyncState();
+    await Promise.all([
+      syncRestaurants(activeDestinationIdRef.current, s),
+      syncTags(s),
+      syncDestinations(s),
+      loadSettings(s),
+    ]);
   }
 
+  /**
+   * Asks the server what changed (a few hundred bytes) and downloads only that. Runs on
+   * load, when the app comes back to the front, when live updates reconnect, and
+   * (debounced) after live update events. `changedIds` are the places those events
+   * named: when only a few changed, just those rows are fetched.
+   */
+  async function checkForChanges({ changedIds }: { changedIds?: Set<string> } = {}) {
+    const state = await fetchSyncState();
+    if (!state) {
+      // Can't tell what changed (offline, or the check isn't available): refresh all.
+      await syncNow();
+      return;
+    }
+    const v = versionsRef.current;
+    const id = activeDestinationIdRef.current;
+    const jobs: Promise<void>[] = [];
+    if (v.destinations !== state.destinations) jobs.push(syncDestinations(state));
+    const tagsChanged = v.types !== state.tags;
+    if (tagsChanged) jobs.push(syncTypes(state));
+    if (id && v.destinationTags[id] !== state.tags) jobs.push(syncDestinationTags(id, state));
+    if (v.settings !== settingsVersion(state)) jobs.push(loadSettings(state));
+    if (id && v.places[id] !== placesVersion(state, id)) {
+      const ids = changedIds ? [...changedIds] : [];
+      if (ids.length > 0 && ids.length <= 5 && !tagsChanged && restaurantCacheRef.current.has(id)) {
+        jobs.push(syncRestaurantRows(id, ids, state));
+      } else {
+        jobs.push(syncRestaurants(id, state));
+      }
+    }
+    await Promise.all(jobs);
+    markSynced();
+  }
+  // Realtime and visibility listeners are set up once, so they call through a ref.
+  const checkForChangesRef = useRef(checkForChanges);
+  useEffect(() => {
+    checkForChangesRef.current = checkForChanges;
+  });
+
+  // Local edits update the screen and the saved copy straight away; the next check
+  // still picks up the server's version.
   function patchRestaurantCache(restaurant: Restaurant) {
     setRestaurants((prev) => {
       const next = upsertByIdSortedByName(prev, restaurant);
-      if (activeDestinationId) restaurantCacheRef.current.set(activeDestinationId, next);
+      if (activeDestinationId) {
+        restaurantCacheRef.current.set(activeDestinationId, next);
+        writeCache(userId, `places:${activeDestinationId}`, next);
+      }
       return next;
     });
     setLastPatchedRestaurant(restaurant);
@@ -380,7 +550,10 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
     const idSet = new Set(ids);
     setRestaurants((prev) => {
       const next = prev.filter((r) => !idSet.has(r.id));
-      if (activeDestinationId) restaurantCacheRef.current.set(activeDestinationId, next);
+      if (activeDestinationId) {
+        restaurantCacheRef.current.set(activeDestinationId, next);
+        writeCache(userId, `places:${activeDestinationId}`, next);
+      }
       return next;
     });
   }
@@ -409,9 +582,25 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
     setActiveDestinationId(id);
   }
 
+  // Destinations, Types and settings: on a first visit download them; with a saved copy
+  // only check whether they changed.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    Promise.all([syncDestinations(), syncTypes()]).finally(() => setDestinationsAndTypesLoaded(true));
+    if (start.saved.destinations && start.saved.types) {
+      void fetchSyncState().then((state) => {
+        if (!state) return void Promise.all([syncDestinations(null), syncTypes(null), loadSettings(null)]);
+        const v = versionsRef.current;
+        const jobs: Promise<void>[] = [];
+        if (v.destinations !== state.destinations) jobs.push(syncDestinations(state));
+        if (v.types !== state.tags) jobs.push(syncTypes(state));
+        if (v.settings !== settingsVersion(state)) jobs.push(loadSettings(state));
+        return Promise.all(jobs);
+      });
+      return;
+    }
+    void fetchSyncState().then((state) =>
+      Promise.all([syncDestinations(state), syncTypes(state)]).finally(() => setDestinationsAndTypesLoaded(true))
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Keep the URL's ?destination= in sync with activeDestinationId so it stays
@@ -425,42 +614,98 @@ function AuthenticatedShell({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeDestinationId, destinationParam]);
 
+  // The active destination's places and tags: shown from memory or the saved copy at
+  // once (no spinner when there is one), then downloaded only if the server's version
+  // differs from it.
   useEffect(() => {
     if (!destinationsAndTypesLoaded || !activeDestinationId) return;
-    // Render whatever's cached for this destination immediately (empty if we've never
-    // fetched it) so a destination switch never shows the previous destination's rows
-    // while the fresh fetch below is in flight -- see restaurantCacheRef/tagsCacheRef/
-    // areasCacheRef above.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setRestaurants(restaurantCacheRef.current.get(activeDestinationId) ?? []);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setTags(tagsCacheRef.current.get(activeDestinationId) ?? []);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setAreas(areasCacheRef.current.get(activeDestinationId) ?? []);
-    Promise.all([syncRestaurants(activeDestinationId), syncDestinationTags(activeDestinationId)]).finally(() => {
+    const id = activeDestinationId;
+    const savedPlaces = restaurantCacheRef.current.get(id) ?? readCache<Restaurant[]>(userId, `places:${id}`);
+    const savedTags =
+      tagsCacheRef.current.has(id) && areasCacheRef.current.has(id)
+        ? { tags: tagsCacheRef.current.get(id)!, areas: areasCacheRef.current.get(id)! }
+        : readCache<{ tags: Tag[]; areas: Tag[] }>(userId, `tags:${id}`);
+    if (savedPlaces) restaurantCacheRef.current.set(id, savedPlaces);
+    if (savedTags) {
+      tagsCacheRef.current.set(id, savedTags.tags);
+      areasCacheRef.current.set(id, savedTags.areas);
+    }
+    setRestaurants(savedPlaces ?? []);
+    setTags(savedTags?.tags ?? []);
+    setAreas(savedTags?.areas ?? []);
+    if (savedPlaces) {
       setInitialLoadDone(true);
       setDestinationSwitching(false);
-    });
+    }
+    void fetchSyncState()
+      .then((state) => {
+        const v = versionsRef.current;
+        const jobs: Promise<void>[] = [];
+        if (!state || !savedPlaces || v.places[id] !== placesVersion(state, id)) jobs.push(syncRestaurants(id, state));
+        if (!state || !savedTags || v.destinationTags[id] !== state.tags) jobs.push(syncDestinationTags(id, state));
+        return Promise.all(jobs);
+      })
+      .finally(() => {
+        setInitialLoadDone(true);
+        setDestinationSwitching(false);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [destinationsAndTypesLoaded, activeDestinationId]);
 
+  // Coming back to the front (Home Screen app above all): check what changed while
+  // away. iOS drops the live connection in the background, so events are missed.
   useEffect(() => {
+    let lastCheck = Date.now();
+    const onVisible = () => {
+      if (document.visibilityState !== "visible" || Date.now() - lastCheck < 10_000) return;
+      lastCheck = Date.now();
+      void checkForChangesRef.current();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+
+  // Live updates. Events are collected for a moment and handled as one check, since a
+  // single save sends one event for the place plus one per tag. Places the events name
+  // are fetched on their own; anything else goes through checkForChanges' hashes, so a
+  // change in another destination costs only the check.
+  useEffect(() => {
+    const ids = new Set<string>();
+    let unknown = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (id?: string | null) => {
+      if (id) ids.add(id);
+      else unknown = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const changedIds = unknown ? undefined : new Set(ids);
+        ids.clear();
+        unknown = false;
+        void checkForChangesRef.current({ changedIds });
+      }, 800);
+    };
+    const rowId = (p: { new: unknown; old: unknown }, key: string) =>
+      ((p.new as Record<string, string> | null)?.[key] ?? (p.old as Record<string, string> | null)?.[key]) || null;
+    let subscribedBefore = false;
     const channel = supabase
       .channel("restaurant-data-sync")
-      .on("postgres_changes", { event: "*", schema: "public", table: "restaurants" }, () => syncRestaurants())
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "restaurant_tags" },
-        () => syncRestaurants()
+      .on("postgres_changes", { event: "*", schema: "public", table: "restaurants" }, (p) => schedule(rowId(p, "id")))
+      .on("postgres_changes", { event: "*", schema: "public", table: "restaurant_tags" }, (p) =>
+        schedule(rowId(p, "restaurant_id"))
       )
-      .on("postgres_changes", { event: "*", schema: "public", table: "tags" }, () => syncTags())
-      .on("postgres_changes", { event: "*", schema: "public", table: "destinations" }, () => syncDestinations())
-      .subscribe();
+      .on("postgres_changes", { event: "*", schema: "public", table: "tags" }, () => schedule())
+      .on("postgres_changes", { event: "*", schema: "public", table: "destinations" }, () => schedule())
+      .subscribe((status) => {
+        if (status !== "SUBSCRIBED") return;
+        // A reconnect means events may have been missed while it was down.
+        if (subscribedBefore) void checkForChangesRef.current();
+        subscribedBefore = true;
+      });
     return () => {
+      clearTimeout(timer);
       supabase.removeChannel(channel);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDestinationId]);
+  }, []);
 
   if (!initialLoadDone) return <Loading />;
 

@@ -96,10 +96,16 @@ export function RestaurantDetailView({
     };
   }, [restaurant.id]);
 
-  // Re-check the Google listing when it hasn't been checked in 30 days. The result
-  // lands via the realtime restaurants sync, which shows the "Listing changed" pill.
+  // Re-check the Google listing when it hasn't been checked in 30 days. Listings live
+  // in their own table (no realtime), so the result is patched into the cache here,
+  // which shows the "Listing changed" pill.
   useEffect(() => {
-    if (needsListingCheck(restaurant)) checkListing(restaurant).catch(console.error);
+    if (!needsListingCheck(restaurant)) return;
+    checkListing(restaurant)
+      .then(({ pending, checkedAt }) =>
+        patchRestaurantCache({ ...restaurant, listing_pending: pending, listing_checked_at: checkedAt })
+      )
+      .catch(console.error);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [restaurant.id]);
 
@@ -118,7 +124,7 @@ export function RestaurantDetailView({
     }
   }
 
-  const listingClosed = businessStatusLabel(restaurant.listing_update?.business_status);
+  const listingClosed = businessStatusLabel(restaurant.listing_pending?.business_status);
 
   return (
     <div className="flex flex-col gap-3">
@@ -150,7 +156,7 @@ export function RestaurantDetailView({
         </div>
       </div>
 
-      {restaurant.listing_update && (
+      {restaurant.listing_pending && (
         <button
           type="button"
           onClick={onEdit}

@@ -147,7 +147,7 @@ export function AddRestaurantFlow({
     if (baseline) {
       try {
         await acknowledgeListing(saved.id, baseline);
-        saved = { ...saved, listing_snapshot: baseline, listing_update: null };
+        saved = { ...saved, listing_pending: null, listing_checked_at: new Date().toISOString() };
       } catch (err) {
         // Not fatal: the place itself is saved (e.g. 0014 not applied yet).
         console.error(err);
@@ -214,7 +214,7 @@ export function AddRestaurantFlow({
           onDelete={editing ? handleDelete : undefined}
           listing={
             editing?.google_place_id
-              ? { placeId: editing.google_place_id, pending: editing.listing_update }
+              ? { placeId: editing.google_place_id, pending: editing.listing_pending }
               : undefined
           }
         />
