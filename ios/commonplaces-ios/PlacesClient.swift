@@ -22,6 +22,7 @@ enum PlacesClient {
         let priceLevel: Int?
         let openingHours: [OpeningPeriod]?
         let primaryType: String?
+        let businessStatus: String?
     }
 
     enum Failure: LocalizedError {

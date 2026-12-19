@@ -81,6 +81,14 @@ struct RestaurantMapView: UIViewRepresentable {
                 var rect = MapZoom.mapRect(region)
                 rect = MapZoom.clamp(rect, maxZoom: MapZoom.fitMax, in: map)
                 map.setVisibleMapRect(rect, edgePadding: UIEdgeInsets(top: 100, left: 32, bottom: bottom + 120, right: 32), animated: true)
+            case .fitBoth(let a, let b):
+                var rect = MKMapRect(origin: MKMapPoint(a), size: .init())
+                    .union(MKMapRect(origin: MKMapPoint(b), size: .init()))
+                rect = MapZoom.clamp(rect, maxZoom: MapZoom.focus, in: map)
+                // Clear the top bar and the card (cardHeight, even before bottomInset updates).
+                let card = max(bottom, parent?.cardHeight ?? 0)
+                let top = map.safeAreaInsets.top + 80
+                map.setVisibleMapRect(rect, edgePadding: UIEdgeInsets(top: top, left: 48, bottom: card + 48, right: 48), animated: true)
             case .fitPins:
                 let pins = Array(annotationsByID.values)
                 guard !pins.isEmpty else { return }
@@ -313,6 +321,9 @@ struct RestaurantMapView: UIViewRepresentable {
                 view.layer.removeAnimation(forKey: "opacity")
                 view.alpha = 1
             }
+            // Pins often arrive after the region settles (re-clustering, cluster
+            // spread), so lay the names out again once they're in place.
+            scheduleLabelRefresh(on: mapView)
             guard let spread = pendingSpread, !UIAccessibility.isReduceMotionEnabled else { return }
             let origin = mapView.convert(spread.origin, toPointTo: mapView)
             for view in views {
@@ -342,7 +353,20 @@ struct RestaurantMapView: UIViewRepresentable {
             }
         }
 
-        // MARK: Name labels and stacks (experiment)
+        // MARK: Name labels and stacks
+
+        private var labelRefresh: DispatchWorkItem?
+
+        /// Coalesces bursts of added pins into one layout, after the spread finishes.
+        private func scheduleLabelRefresh(on map: MKMapView) {
+            labelRefresh?.cancel()
+            let work = DispatchWorkItem { [weak self, weak map] in
+                guard let self, let map else { return }
+                updateLabels(on: map)
+            }
+            labelRefresh = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.spreadDuration + 0.05, execute: work)
+        }
 
         /// From this zoom in: names beside pins, and close pins stack instead of clustering.
         static let labelMinZoom = 15.0
@@ -555,7 +579,8 @@ struct RestaurantMapView: UIViewRepresentable {
         }
 
         // Zoom until the cluster's members can show as separate pins, centred on the
-        // cluster, capped at zoom 17 and never zooming out (web: cluster tap).
+        // cluster: at least the label zoom (15) so names always show after a cluster
+        // tap, at most 17, never zooming out.
         private func zoom(into cluster: MKClusterAnnotation, on map: MKMapView) {
             let membersRect = cluster.memberAnnotations.reduce(MKMapRect.null) { rect, member in
                 rect.union(MKMapRect(origin: MKMapPoint(member.coordinate), size: MKMapSize(width: 0, height: 0)))
@@ -569,6 +594,10 @@ struct RestaurantMapView: UIViewRepresentable {
                 width = current.width / 2
                 height = current.height / 2
             }
+            // Zoom 15 is the one rule: from there clustering is off and names show.
+            let labelRect = MapZoom.mapRect(center: cluster.coordinate, zoom: Self.labelMinZoom + 0.05, in: map)
+            width = min(width, labelRect.width)
+            height = min(height, labelRect.height)
             // MapKit's own animated zoom runs ~1s with no way to set its length, and the
             // pins only split near its end. Animating the camera ourselves keeps it snappy.
             let scale = max(width / current.width, height / current.height)
@@ -663,6 +692,8 @@ struct MapCommand {
         case resetToAllPins(fallback: CLLocationCoordinate2D?)
         /// Animated fit to whatever pins are currently on the map (after a filter change).
         case fitPins
+        /// You and the selected place, both visible above the card.
+        case fitBoth(CLLocationCoordinate2D, CLLocationCoordinate2D)
     }
     let id = UUID()
     let kind: Kind

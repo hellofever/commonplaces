@@ -82,6 +82,13 @@ enum Geo {
     }
 }
 
+extension Restaurant {
+    var coordinate: CLLocationCoordinate2D? {
+        guard let lat, let lng else { return nil }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lng)
+    }
+}
+
 extension Destination {
     var coordinate: CLLocationCoordinate2D? {
         guard let lat, let lng else { return nil }

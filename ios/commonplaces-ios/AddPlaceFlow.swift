@@ -150,7 +150,8 @@ struct PlaceResultLoader: View {
                 priceLevel: d.priceLevel,
                 openingHours: d.openingHours,
                 googlePlaceId: d.placeId,
-                typeSuggestion: PlacesClient.suggestedTypeName(for: d.primaryType) ?? ""
+                typeSuggestion: PlacesClient.suggestedTypeName(for: d.primaryType) ?? "",
+                addedListing: ListingSnapshot(d)
             ))
         } catch {
             phase = .failed(error.localizedDescription)
@@ -174,6 +175,8 @@ struct PlaceDraft {
     var areaIds: [UUID] = []
     var primaryTypeId: UUID?
     var typeSuggestion = ""
+    /// The Google listing a new place was filled from: saved as its listing baseline.
+    var addedListing: ListingSnapshot?
 
     // Same rules as the web form: name, 1–3 Types, at least one Area.
     var isReady: Bool {
@@ -229,11 +232,18 @@ struct PlaceForm: View {
     @State private var error: String?
     @State private var confirmingDelete = false
     @State private var deleting = false
+    /// The Google listing reviewed in this form, recorded as the baseline on save.
+    @State private var reviewedListing: ListingSnapshot?
 
     private func options(_ kind: TagKind) -> [Tag] { store.tagOptions.filter { $0.kind == kind } }
 
     var body: some View {
         Form {
+            if let editingId, let placeId = draft.googlePlaceId, store.listingsAvailable {
+                ListingUpdateSection(placeId: placeId, pending: store.pendingListing(for: editingId),
+                                     draft: $draft, reviewed: $reviewedListing)
+            }
+
             Section("Name") {
                 TextField("Name", text: $draft.name)
             }
@@ -360,9 +370,12 @@ struct PlaceForm: View {
             let tagIds = draft.typeIds + draft.tagIds + draft.areaIds
             if let editingId {
                 try await store.saveRestaurant(editingId, new, tagIds: tagIds)
+                if let reviewedListing { await store.acknowledgeListing(editingId, reviewedListing) }
                 onSaved(editingId)
             } else {
-                onSaved(try await store.addRestaurant(new, tagIds: tagIds))
+                let id = try await store.addRestaurant(new, tagIds: tagIds)
+                if let listing = draft.addedListing { await store.acknowledgeListing(id, listing) }
+                onSaved(id)
             }
         } catch {
             self.error = error.localizedDescription

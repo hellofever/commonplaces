@@ -20,6 +20,7 @@ interface PlaceDetailsResult {
   priceLevel?: string;
   regularOpeningHours?: { periods?: unknown[] };
   primaryType?: string;
+  businessStatus?: string;
 }
 
 export async function POST(request: Request) {
@@ -57,6 +58,7 @@ export async function POST(request: Request) {
           "priceLevel",
           "regularOpeningHours",
           "primaryType",
+          "businessStatus",
         ].join(","),
       },
       cache: "no-store",
@@ -83,5 +85,6 @@ export async function POST(request: Request) {
     priceLevel: p.priceLevel ? PRICE_LEVEL_MAP[p.priceLevel] ?? null : null,
     openingHours: p.regularOpeningHours?.periods ?? null,
     primaryType: p.primaryType ?? null,
+    businessStatus: p.businessStatus ?? null,
   });
 }

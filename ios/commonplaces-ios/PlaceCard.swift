@@ -9,6 +9,9 @@ struct PlaceCard: View {
     let onClose: () -> Void
     var isExpanded = false
     var onExpand: () -> Void = {}
+    /// Set when Google's listing changed since it was last reviewed.
+    var pendingListing: ListingSnapshot? = nil
+    var onReviewListing: () -> Void = {}
 
     @Environment(\.openURL) private var openURL
 
@@ -16,6 +19,7 @@ struct PlaceCard: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             pills
+            if let pendingListing { listingPill(pendingListing) }
             if !restaurant.tags.isEmpty {
                 infoRow(systemImage: "tag", text: restaurant.tags.map(\.name).joined(separator: ", "))
                     .font(.caption)
@@ -85,6 +89,22 @@ struct PlaceCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+
+    // Opens the edit form, where the changes can be reviewed and applied.
+    private func listingPill(_ listing: ListingSnapshot) -> some View {
+        Button(action: onReviewListing) {
+            Label(listing.closedLabel.map { "Google: \($0.lowercased()) · Review" } ?? "Listing changed · Review",
+                  systemImage: "arrow.triangle.2.circlepath")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(listing.closedLabel == nil ? Color.orange : Color.red)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background((listing.closedLabel == nil ? Color.orange : Color.red).opacity(0.15), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 48, alignment: .leading)
+        .contentShape(.rect)
     }
 
     private var pills: some View {

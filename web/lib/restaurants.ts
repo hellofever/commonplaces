@@ -1,3 +1,12 @@
+import {
+  diffListing,
+  LISTING_RECHECK_MS,
+  snapshotFromDetails,
+  type ListingField,
+  type ListingSnapshot,
+  type PlaceDetailsResponse,
+} from "./listing";
+import { placesFetch } from "./placesApi";
 import { supabase } from "./supabase";
 import type { Tag } from "./tags";
 import type { Restaurant, RestaurantInput } from "./types";
@@ -146,4 +155,48 @@ export async function findByPlaceId(placeId: string): Promise<Restaurant | null>
 
   if (error) throw error;
   return data ? normalize(data as unknown as RawRestaurantRow) : null;
+}
+
+// --- Google listing tracking (0014; see lib/listing.ts) ---
+
+/** Fetches the place's current Google listing. Throws if it can't. */
+export async function fetchListing(placeId: string): Promise<ListingSnapshot> {
+  const res = await placesFetch("details", { placeId });
+  if (!res.ok) throw new Error("Couldn't load the Google listing.");
+  return snapshotFromDetails((await res.json()) as PlaceDetailsResponse);
+}
+
+/**
+ * Checks a place's listing and records the result: listing_update is set when Google's
+ * data differs from the last accepted snapshot (or, for places without one yet, from the
+ * place's own fields). Returns the changed fields.
+ */
+export async function checkListing(r: Restaurant): Promise<ListingField[]> {
+  if (!r.google_place_id) return [];
+  const next = await fetchListing(r.google_place_id);
+  const changed = diffListing(r.listing_snapshot ?? r, next);
+  const patch: Record<string, unknown> = {
+    listing_checked_at: new Date().toISOString(),
+    listing_update: changed.length > 0 ? next : null,
+  };
+  // First check with nothing to review: this becomes the baseline.
+  if (!r.listing_snapshot && changed.length === 0) patch.listing_snapshot = next;
+  const { error } = await supabase.from("restaurants").update(patch).eq("id", r.id);
+  if (error) throw error;
+  return changed;
+}
+
+/** The person reviewed this listing (applied or not): it becomes the new baseline. */
+export async function acknowledgeListing(id: string, snapshot: ListingSnapshot): Promise<void> {
+  const { error } = await supabase
+    .from("restaurants")
+    .update({ listing_snapshot: snapshot, listing_update: null, listing_checked_at: new Date().toISOString() })
+    .eq("id", id);
+  if (error) throw error;
+}
+
+export function needsListingCheck(r: Restaurant): boolean {
+  if (!r.google_place_id) return false;
+  if (!r.listing_checked_at) return true;
+  return Date.now() - new Date(r.listing_checked_at).getTime() > LISTING_RECHECK_MS;
 }

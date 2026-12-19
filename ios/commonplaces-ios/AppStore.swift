@@ -209,6 +209,7 @@ final class AppStore {
                 restaurants = rows
             }
             errorMessage = nil
+            await loadListings(for: destinationId)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -361,6 +362,83 @@ final class AppStore {
             .execute()
         await loadRestaurants()
         return row.id
+    }
+
+    // MARK: Google listing changes (0014; see Listing.swift)
+
+    /// Listing columns per place. Empty until the 0014 migration is applied, in which
+    /// case every listing feature quietly stays off.
+    private(set) var listings: [UUID: ListingState] = [:]
+    private(set) var listingsAvailable = false
+
+    private func loadListings(for destinationId: UUID) async {
+        do {
+            let rows: [ListingState] = try await supabase
+                .from("restaurants")
+                .select("id, listing_snapshot, listing_update, listing_checked_at")
+                .eq("destination_id", value: destinationId.uuidString)
+                .execute()
+                .value
+            for row in rows { listings[row.id] = row }
+            listingsAvailable = true
+        } catch {
+            listingsAvailable = false
+        }
+    }
+
+    /// A newer Google listing waiting to be reviewed, if any.
+    func pendingListing(for id: UUID) -> ListingSnapshot? {
+        listings[id]?.update
+    }
+
+    /// Checks the place's Google listing if it hasn't been checked in 30 days.
+    func checkListingIfDue(_ r: Restaurant) async {
+        guard listingsAvailable, r.googlePlaceId != nil else { return }
+        if let checked = listings[r.id]?.checkedAt, -checked.timeIntervalSinceNow < ListingState.recheckAfter { return }
+        _ = try? await checkListing(r)
+    }
+
+    /// Fetches the listing and records whether it changed since it was last accepted
+    /// (or, with no accepted listing yet, from the place's own fields). Returns the
+    /// changed fields.
+    @discardableResult
+    func checkListing(_ r: Restaurant) async throws -> [ListingField] {
+        guard let placeId = r.googlePlaceId else { return [] }
+        let next = ListingSnapshot(try await PlacesClient.details(placeId))
+        let state = listings[r.id]
+        let changed = next.changes(from: state?.snapshot ?? ListingSnapshot(r))
+        // First check with nothing to review: it becomes the baseline.
+        let newBaseline = state?.snapshot == nil && changed.isEmpty
+        let payload = ListingUpdatePayload(snapshot: next, includeSnapshot: newBaseline,
+                                           update: changed.isEmpty ? nil : next, checkedAt: .now)
+        try await supabase.from("restaurants").update(payload).eq("id", value: r.id.uuidString).execute()
+        listings[r.id] = ListingState(id: r.id, snapshot: newBaseline ? next : state?.snapshot,
+                                      update: changed.isEmpty ? nil : next, checkedAt: .now)
+        return changed
+    }
+
+    /// Settings → "Check all listings": every Google-linked place in this destination,
+    /// one at a time. Returns how many were checked and how many changed.
+    func checkAllListings(progress: (Int, Int) -> Void) async -> (checked: Int, changed: Int) {
+        let linked = restaurants.filter { $0.googlePlaceId != nil }
+        var checked = 0, changed = 0
+        for r in linked {
+            progress(checked, linked.count)
+            if let fields = try? await checkListing(r) {
+                checked += 1
+                if !fields.isEmpty { changed += 1 }
+            }
+        }
+        return (checked, changed)
+    }
+
+    /// The person reviewed this listing in the edit form (or added the place from it):
+    /// it becomes the baseline. Failures are ignored (e.g. migration not applied yet).
+    func acknowledgeListing(_ id: UUID, _ listing: ListingSnapshot) async {
+        guard listingsAvailable else { return }
+        let payload = ListingUpdatePayload(snapshot: listing, includeSnapshot: true, update: nil, checkedAt: .now)
+        guard (try? await supabase.from("restaurants").update(payload).eq("id", value: id.uuidString).execute()) != nil else { return }
+        listings[id] = ListingState(id: id, snapshot: listing, update: nil, checkedAt: .now)
     }
 
     // MARK: Editing places

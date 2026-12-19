@@ -13,7 +13,8 @@ import {
 } from "@phosphor-icons/react";
 import { PHOSPHOR_ICON_MAP, tagColor, tagIcon } from "@/lib/tags";
 import { googleMapsPlaceUrl } from "@/lib/googleMaps";
-import { setFavourite } from "@/lib/restaurants";
+import { checkListing, needsListingCheck, setFavourite } from "@/lib/restaurants";
+import { businessStatusLabel } from "@/lib/listing";
 import { fetchRestaurantPhotos } from "@/lib/photos";
 import { useRestaurantUI } from "./AppShell";
 import { FadeImage } from "./FadeImage";
@@ -95,6 +96,13 @@ export function RestaurantDetailView({
     };
   }, [restaurant.id]);
 
+  // Re-check the Google listing when it hasn't been checked in 30 days. The result
+  // lands via the realtime restaurants sync, which shows the "Listing changed" pill.
+  useEffect(() => {
+    if (needsListingCheck(restaurant)) checkListing(restaurant).catch(console.error);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restaurant.id]);
+
   async function handleToggleFavourite() {
     const next = !favourite;
     setFavouriteState(next);
@@ -109,6 +117,8 @@ export function RestaurantDetailView({
       setToggling(false);
     }
   }
+
+  const listingClosed = businessStatusLabel(restaurant.listing_update?.business_status);
 
   return (
     <div className="flex flex-col gap-3">
@@ -139,6 +149,16 @@ export function RestaurantDetailView({
           </button>
         </div>
       </div>
+
+      {restaurant.listing_update && (
+        <button
+          type="button"
+          onClick={onEdit}
+          className="self-start rounded-full bg-amber-500/15 px-3 py-1 text-xs font-medium text-amber-700 dark:text-amber-300"
+        >
+          {listingClosed ? `Google: ${listingClosed.toLowerCase()} · Review` : "Listing changed · Review"}
+        </button>
+      )}
 
       <div className="flex flex-wrap items-center gap-1.5">
         {restaurant.types.map((t) => {

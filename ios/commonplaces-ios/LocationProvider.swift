@@ -1,6 +1,8 @@
 import CoreLocation
 
-// One-shot location fixes for the locate button and the opening view.
+// Location for the locate button and the opening view. While the app is open (and
+// location is allowed) it keeps a warm fix running, so Locate can act instantly on
+// the latest position instead of waiting 1–3s for a fresh GPS fix.
 @MainActor
 final class LocationProvider: NSObject, CLLocationManagerDelegate {
     enum Failure: Error { case denied, unavailable }
@@ -15,6 +17,31 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
         manager.desiredAccuracy = kCLLocationAccuracyBest
     }
 
+    private var isWarming = false
+
+    /// Keep receiving updates while the app is in the foreground. Call on appear and
+    /// when the app becomes active; no-op until location is allowed.
+    func startWarming() {
+        guard isAuthorized, !isWarming else { return }
+        isWarming = true
+        manager.distanceFilter = kCLDistanceFilterNone
+        manager.startUpdatingLocation()
+    }
+
+    /// Stop updates when the app goes to the background.
+    func stopWarming() {
+        guard isWarming else { return }
+        isWarming = false
+        manager.stopUpdatingLocation()
+    }
+
+    /// The latest known fix if it's no older than `maxAge`, without waiting.
+    func recent(maxAge: TimeInterval) -> CLLocation? {
+        guard isAuthorized, let cached = manager.location,
+              -cached.timestamp.timeIntervalSinceNow <= maxAge else { return nil }
+        return cached
+    }
+
     var isAuthorized: Bool {
         [.authorizedWhenInUse, .authorizedAlways].contains(manager.authorizationStatus)
     }
@@ -25,7 +52,8 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
             await withCheckedContinuation { authContinuation = $0; manager.requestWhenInUseAuthorization() }
         }
         guard isAuthorized else { throw Failure.denied }
-        if maxAge > 0, let cached = manager.location, -cached.timestamp.timeIntervalSinceNow <= maxAge {
+        startWarming()
+        if maxAge > 0, let cached = recent(maxAge: maxAge) {
             return cached
         }
         let timeoutTask = Task { [weak self] in
@@ -35,13 +63,16 @@ final class LocationProvider: NSObject, CLLocationManagerDelegate {
         defer { timeoutTask.cancel() }
         return try await withCheckedThrowingContinuation { continuation in
             pending.append(continuation)
-            manager.requestLocation()
+            // While warming, the next update resolves it (requestLocation shouldn't run
+            // alongside continuous updates).
+            if !isWarming { manager.requestLocation() }
         }
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor in
             guard manager.authorizationStatus != .notDetermined else { return }
+            startWarming()
             authContinuation?.resume()
             authContinuation = nil
         }

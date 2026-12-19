@@ -119,6 +119,19 @@ struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @AppStorage("appearance") private var appearance = AppearanceChoice.system
     @State private var isSyncing = false
+    @State private var listingProgress: String?
+    @State private var listingResult: String?
+
+    private func checkListings() async {
+        listingProgress = "…"
+        let result = await store.checkAllListings { done, total in
+            listingProgress = "\(done)/\(total)"
+        }
+        listingProgress = nil
+        listingResult = result.changed == 1
+            ? "Checked \(result.checked) places. 1 has a changed listing."
+            : "Checked \(result.checked) places. \(result.changed) have changed listings."
+    }
 
     var body: some View {
         List {
@@ -128,7 +141,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Database") {
+            Section {
                 Button {
                     Task {
                         isSyncing = true
@@ -141,6 +154,26 @@ struct SettingsView: View {
                         Spacer()
                         if isSyncing { ProgressView() }
                     }
+                }
+                if store.listingsAvailable {
+                    Button {
+                        Task { await checkListings() }
+                    } label: {
+                        HStack {
+                            Text("Check all listings")
+                            Spacer()
+                            if let listingProgress {
+                                Text(listingProgress).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                    }
+                    .disabled(listingProgress != nil)
+                }
+            } header: {
+                Text("Database")
+            } footer: {
+                if store.listingsAvailable {
+                    Text(listingResult ?? "Compares every place in this destination with its Google listing. Changed places show a “Listing changed” pill.")
                 }
             }
 

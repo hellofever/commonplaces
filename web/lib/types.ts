@@ -1,3 +1,4 @@
+import type { ListingSnapshot } from "./listing";
 import type { Tag } from "./tags";
 
 export interface OpeningPeriod {
@@ -21,6 +22,10 @@ export interface Restaurant {
   photo_url: string | null;
   is_favourite: boolean;
   destination_id: string;
+  // Google listing tracking (0014); see lib/listing.ts.
+  listing_snapshot: ListingSnapshot | null;
+  listing_update: ListingSnapshot | null;
+  listing_checked_at: string | null;
   created_at: string;
   updated_at: string;
 

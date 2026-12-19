@@ -4,8 +4,10 @@ import { useEffect, useState } from "react";
 import { TagPicker } from "./TagPicker";
 import { PhotoUploader, type PhotoUploadState } from "./PhotoUploader";
 import { DeleteConfirmDialog } from "./DeleteConfirmDialog";
+import { ListingUpdatePanel } from "./ListingUpdatePanel";
 import { useRestaurantUI } from "./AppShell";
 import { tagColor } from "@/lib/tags";
+import type { ListingField, ListingSnapshot } from "@/lib/listing";
 import type { Restaurant, RestaurantFormValues } from "@/lib/types";
 
 const EMPTY_PHOTO_UPLOAD_STATE: PhotoUploadState = { pendingStoragePaths: [], uploading: false };
@@ -18,16 +20,25 @@ export function RestaurantForm({
   submitLabel = "Save place",
   suggestedTagName,
   onDelete,
+  listing,
 }: {
   initial: Partial<RestaurantFormValues>;
   restaurantId?: string;
   // The restaurant's own destination on edit, or the currently active one on add --
   // Tags/Area are scoped per destination, so creating one needs this (see TagPicker).
   destinationId: string | null;
-  onSubmit: (values: RestaurantFormValues, pendingPhotoPaths: string[]) => Promise<Restaurant>;
+  // Third argument: the Google listing the person reviewed in this form, if any, so the
+  // caller can record it as the new baseline (see lib/listing.ts).
+  onSubmit: (
+    values: RestaurantFormValues,
+    pendingPhotoPaths: string[],
+    reviewedListing: ListingSnapshot | null
+  ) => Promise<Restaurant>;
   submitLabel?: string;
   suggestedTagName?: string | null;
   onDelete?: () => Promise<void> | void;
+  // Edit only, for places added from Google: enables "Update from listing".
+  listing?: { placeId: string; pending: ListingSnapshot | null };
 }) {
   const [name, setName] = useState(initial.name ?? "");
   const [typeIds, setTypeIds] = useState<string[]>(initial.typeIds ?? []);
@@ -41,6 +52,8 @@ export function RestaurantForm({
   const [website, setWebsite] = useState(initial.website ?? "");
   const [priceLevel, setPriceLevel] = useState<number | null>(initial.price_level ?? null);
   const [notes, setNotes] = useState(initial.notes ?? "");
+  const [openingHours, setOpeningHours] = useState(initial.opening_hours ?? null);
+  const [reviewedListing, setReviewedListing] = useState<ListingSnapshot | null>(listing?.pending ?? null);
   const [photoUpload, setPhotoUpload] = useState<PhotoUploadState>(EMPTY_PHOTO_UPLOAD_STATE);
   const { types: typeOptions } = useRestaurantUI();
   const [editingLocation, setEditingLocation] = useState(initial.lat === undefined);
@@ -103,7 +116,7 @@ export function RestaurantForm({
           phone: phone || null,
           website: website || null,
           price_level: priceLevel,
-          opening_hours: initial.opening_hours ?? null,
+          opening_hours: openingHours,
           google_place_id: initial.google_place_id ?? null,
           notes: notes || null,
           photo_url: initial.photo_url ?? null,
@@ -111,12 +124,28 @@ export function RestaurantForm({
           tagIds,
           areaIds,
         },
-        photoUpload.pendingStoragePaths
+        photoUpload.pendingStoragePaths,
+        reviewedListing
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  function applyListing(fields: ListingField[], l: ListingSnapshot) {
+    for (const field of fields) {
+      if (field === "name") setName(l.name);
+      if (field === "address") setAddress(l.address ?? "");
+      if (field === "location") {
+        setLat(l.lat ?? "");
+        setLng(l.lng ?? "");
+      }
+      if (field === "phone") setPhone(l.phone ?? "");
+      if (field === "website") setWebsite(l.website ?? "");
+      if (field === "price_level") setPriceLevel(l.price_level);
+      if (field === "opening_hours") setOpeningHours(l.opening_hours);
     }
   }
 
@@ -133,6 +162,26 @@ export function RestaurantForm({
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+      {listing && (
+        <ListingUpdatePanel
+          placeId={listing.placeId}
+          pending={listing.pending}
+          current={{
+            name,
+            address: address || null,
+            lat: lat === "" ? null : Number(lat),
+            lng: lng === "" ? null : Number(lng),
+            phone: phone || null,
+            website: website || null,
+            price_level: priceLevel,
+            opening_hours: openingHours,
+            business_status: null,
+          }}
+          onApply={applyListing}
+          onReviewed={setReviewedListing}
+        />
+      )}
+
       <label className="flex flex-col gap-1 text-sm">
         Name
         <input required value={name} onChange={(e) => setName(e.target.value)} className={inputClass} />

@@ -1,3 +1,4 @@
+import CoreLocation
 import SwiftUI
 
 struct ContentView: View {
@@ -53,6 +54,7 @@ struct MapScreen: View {
     }
     @State private var mapRendered = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
 
     private var visibleRestaurants: [Restaurant] {
         filters.isActive ? store.restaurants.filter(filters.matches) : store.restaurants
@@ -151,6 +153,11 @@ struct MapScreen: View {
         }
         .task(id: store.restaurants.isEmpty ? nil : store.activeDestinationId) {
             await openingView()
+        }
+        // Keep a warm location fix while the app is open so Locate is instant.
+        .onAppear { location.startWarming() }
+        .onChange(of: scenePhase) { _, phase in
+            phase == .active ? location.startWarming() : location.stopWarming()
         }
     }
 
@@ -269,8 +276,12 @@ struct MapScreen: View {
                         },
                         onClose: { selectedID = nil },
                         isExpanded: isExpanded,
-                        onExpand: { withAnimation { detent = .large } }
+                        onExpand: { withAnimation { detent = .large } },
+                        pendingListing: store.pendingListing(for: restaurant.id),
+                        onReviewListing: { edit(restaurant) }
                     )
+                    // Re-check the Google listing if it's over 30 days old.
+                    .task(id: restaurant.id) { await store.checkListingIfDue(restaurant) }
                     .fixedSize(horizontal: false, vertical: true)
                     // Only the card part sets the small detent; the detail below it is
                     // what scrolls into view as the sheet is dragged up.
@@ -279,12 +290,7 @@ struct MapScreen: View {
                         cardHeight = height
                         if wasCompact { detent = compactDetent }
                     }
-                    PlaceDetail(restaurant: restaurant, onEdit: {
-                        // Same sheet: the detail view turns into the edit form.
-                        detent = .large
-                        editingID = restaurant.id
-                        selectedID = nil
-                    })
+                    PlaceDetail(restaurant: restaurant, onEdit: { edit(restaurant) })
                     // Invisible at card size, fading in as the sheet is pulled up
                     // (fully visible ~240pt above card height), like Apple Maps.
                     .opacity(detailOpacity)
@@ -367,24 +373,58 @@ struct MapScreen: View {
             command = MapCommand(kind: .fitCircle(center: here.coordinate, radius: radius))
             locateMode = .nearby
         case .free:
-            isLocating = true
-            defer { isLocating = false }
-            do {
-                let here = try await location.location(timeout: 10)
-                showsUser = true
-                if let destination = store.activeDestination?.coordinate,
-                   Geo.distance(here.coordinate, destination) > Geo.destinationRadius {
-                    outsideDestinationID = store.activeDestinationId
-                    show("You are located outside this destination")
-                    return
-                }
-                command = MapCommand(kind: .center(here.coordinate))
-                locateMode = .centred
-            } catch LocationProvider.Failure.denied {
-                show("Location access is off")
-            } catch {
-                show("Couldn't get your location")
+            guard let here = await currentLocation() else { return }
+            showsUser = true
+            if let destination = store.activeDestination?.coordinate,
+               Geo.distance(here.coordinate, destination) > Geo.destinationRadius {
+                outsideDestinationID = store.activeDestinationId
+                show("You are located outside this destination")
+                return
             }
+            // With a place selected, frame you and it together above the card.
+            let pin = selected?.coordinate
+            command = locateCommand(here.coordinate, pin: pin)
+            locateMode = .centred
+            refineLocate(from: here, pin: pin)
+        }
+    }
+
+    // Same sheet: the place turns into the edit form.
+    private func edit(_ restaurant: Restaurant) {
+        detent = .large
+        editingID = restaurant.id
+        selectedID = nil
+    }
+
+    private func locateCommand(_ here: CLLocationCoordinate2D, pin: CLLocationCoordinate2D?) -> MapCommand {
+        if let pin { return MapCommand(kind: .fitBoth(here, pin)) }
+        return MapCommand(kind: .center(here))
+    }
+
+    /// The warm fix straight away if it's under a minute old; otherwise wait for GPS.
+    private func currentLocation() async -> CLLocation? {
+        if let quick = location.recent(maxAge: 60) { return quick }
+        isLocating = true
+        defer { isLocating = false }
+        do {
+            return try await location.location(timeout: 10)
+        } catch LocationProvider.Failure.denied {
+            show("Location access is off")
+        } catch {
+            show("Couldn't get your location")
+        }
+        return nil
+    }
+
+    /// After an instant locate from a slightly old fix, move again if a fresh fix
+    /// lands more than 30 m away.
+    private func refineLocate(from here: CLLocation, pin: CLLocationCoordinate2D?) {
+        guard -here.timestamp.timeIntervalSinceNow > 2 else { return }
+        Task {
+            guard let fresh = try? await location.location(timeout: 5),
+                  Geo.distance(fresh.coordinate, here.coordinate) > 30,
+                  locateMode == .centred else { return }
+            command = locateCommand(fresh.coordinate, pin: pin)
         }
     }
 

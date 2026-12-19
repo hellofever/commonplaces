@@ -6,7 +6,14 @@ import { RestaurantForm } from "./RestaurantForm";
 import { useRestaurantUI } from "./AppShell";
 import { ModalHeader } from "./BottomSheet";
 import { suggestTagName } from "@/lib/tags";
-import { deleteRestaurants, findByPlaceId, insertRestaurant, updateRestaurant } from "@/lib/restaurants";
+import {
+  acknowledgeListing,
+  deleteRestaurants,
+  findByPlaceId,
+  insertRestaurant,
+  updateRestaurant,
+} from "@/lib/restaurants";
+import { snapshotFromDetails, type ListingSnapshot, type PlaceDetailsResponse } from "@/lib/listing";
 import { linkPendingPhotos } from "@/lib/photos";
 import { placesFetch } from "@/lib/placesApi";
 import type { Restaurant, RestaurantFormValues } from "@/lib/types";
@@ -62,6 +69,8 @@ export function AddRestaurantFlow({
   );
   const [suggestedTagName, setSuggestedTagName] = useState<string | null>(null);
   const [duplicate, setDuplicate] = useState<Restaurant | null>(null);
+  // Google listing the new place was filled from (add only).
+  const [addedListing, setAddedListing] = useState<ListingSnapshot | null>(null);
 
   async function runSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -93,7 +102,8 @@ export function AddRestaurantFlow({
       }
 
       const res = await placesFetch("details", { placeId: result.placeId });
-      const details = await res.json();
+      const details = (await res.json()) as PlaceDetailsResponse;
+      setAddedListing(snapshotFromDetails(details));
 
       setFormInitial({
         name: details.name,
@@ -117,15 +127,32 @@ export function AddRestaurantFlow({
   }
 
   function addManually() {
+    setAddedListing(null);
     setFormInitial({});
     setSuggestedTagName(null);
     setStep("form");
   }
 
-  async function handleSave(values: RestaurantFormValues, pendingPhotoPaths: string[]): Promise<Restaurant> {
+  async function handleSave(
+    values: RestaurantFormValues,
+    pendingPhotoPaths: string[],
+    reviewedListing: ListingSnapshot | null
+  ): Promise<Restaurant> {
     if (!destinationId) throw new Error("No active destination to save this restaurant under.");
     const input = { ...values, destination_id: destinationId };
-    const saved = editing ? await updateRestaurant(editing.id, input) : await insertRestaurant(input);
+    let saved = editing ? await updateRestaurant(editing.id, input) : await insertRestaurant(input);
+    // The Google listing as reviewed (edit) or added from (add) becomes the baseline
+    // future listing checks compare against.
+    const baseline = editing ? reviewedListing : values.google_place_id ? addedListing : null;
+    if (baseline) {
+      try {
+        await acknowledgeListing(saved.id, baseline);
+        saved = { ...saved, listing_snapshot: baseline, listing_update: null };
+      } catch (err) {
+        // Not fatal: the place itself is saved (e.g. 0014 not applied yet).
+        console.error(err);
+      }
+    }
     if (pendingPhotoPaths.length) {
       await linkPendingPhotos(saved.id, pendingPhotoPaths);
     }
@@ -185,6 +212,11 @@ export function AddRestaurantFlow({
           onSubmit={handleSave}
           suggestedTagName={suggestedTagName}
           onDelete={editing ? handleDelete : undefined}
+          listing={
+            editing?.google_place_id
+              ? { placeId: editing.google_place_id, pending: editing.listing_update }
+              : undefined
+          }
         />
       </>
     );
