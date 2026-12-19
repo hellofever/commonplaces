@@ -1,0 +1,119 @@
+// Where names go beside pins, and which pins stack, from zoom 15 (same rules as the
+// iOS map). Pure maths on screen positions so it can be tested; MapView feeds it the
+// pins on screen each time the map stops moving.
+
+/** A pin's anchor (the point on the map) in screen pixels. */
+export interface PinPoint {
+  id: string;
+  x: number;
+  y: number;
+  name: string;
+  selected: boolean;
+}
+
+export interface PinStack {
+  ids: string[];
+  x: number;
+  y: number;
+}
+
+export interface PinLayout {
+  labels: Record<string, "right" | "left">;
+  stacks: PinStack[];
+  /** Pins drawn as part of a stack instead of on their own. */
+  stacked: Set<string>;
+}
+
+export const EMPTY_LAYOUT: PinLayout = { labels: {}, stacks: [], stacked: new Set() };
+
+// Pins are 32px circles sitting on their anchor; two closer than this overlap enough
+// to be hard to tap apart, so they stack.
+const STACK_DISTANCE = 24;
+const PIN = 32;
+const LABEL_GAP = 4;
+export const LABEL_MAX_WIDTH = 110;
+
+type Box = { left: number; top: number; right: number; bottom: number };
+
+function overlaps(a: Box, b: Box) {
+  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+function pinBox(x: number, y: number, scale = 1): Box {
+  const s = PIN * scale;
+  return { left: x - s / 2, top: y - s, right: x + s / 2, bottom: y };
+}
+
+export function layoutPins(
+  points: PinPoint[],
+  measure: (name: string) => { width: number; height: number }
+): PinLayout {
+  // Stacks first: the selected pin always stays on its own.
+  const stacks: PinStack[] = [];
+  const stacked = new Set<string>();
+  const singles: PinPoint[] = [];
+  const pool = [...points].sort((a, b) => a.name.localeCompare(b.name));
+  const taken = new Set<string>();
+  for (const p of pool) {
+    if (taken.has(p.id)) continue;
+    if (p.selected) {
+      taken.add(p.id);
+      singles.push(p);
+      continue;
+    }
+    const group = pool.filter(
+      (q) => !taken.has(q.id) && !q.selected && Math.hypot(q.x - p.x, q.y - p.y) < STACK_DISTANCE
+    );
+    group.forEach((q) => taken.add(q.id));
+    if (group.length > 1) {
+      const x = group.reduce((sum, q) => sum + q.x, 0) / group.length;
+      const y = group.reduce((sum, q) => sum + q.y, 0) / group.length;
+      stacks.push({ ids: group.map((q) => q.id), x, y });
+      group.forEach((q) => stacked.add(q.id));
+    } else {
+      singles.push(p);
+    }
+  }
+
+  // Everything drawn is an obstacle for labels: pins, stacks, and the selected pin
+  // (1.5x) with its name underneath.
+  const occupied: Box[] = [];
+  for (const p of singles) {
+    if (p.selected) {
+      occupied.push(pinBox(p.x, p.y, 1.5));
+      const { width, height } = measure(p.name);
+      occupied.push({ left: p.x - width / 2, top: p.y + LABEL_GAP, right: p.x + width / 2, bottom: p.y + LABEL_GAP + height });
+    } else {
+      occupied.push(pinBox(p.x, p.y));
+    }
+  }
+  for (const s of stacks) occupied.push(pinBox(s.x, s.y));
+
+  // Then names, greedily: right of the pin if it fits, else left, else none.
+  const labels: Record<string, "right" | "left"> = {};
+  for (const p of singles) {
+    if (p.selected) continue;
+    const { width, height } = measure(p.name);
+    const midY = p.y - PIN / 2;
+    const right: Box = {
+      left: p.x + PIN / 2 + LABEL_GAP,
+      top: midY - height / 2,
+      right: p.x + PIN / 2 + LABEL_GAP + width,
+      bottom: midY + height / 2,
+    };
+    const left: Box = {
+      left: p.x - PIN / 2 - LABEL_GAP - width,
+      top: midY - height / 2,
+      right: p.x - PIN / 2 - LABEL_GAP,
+      bottom: midY + height / 2,
+    };
+    for (const [side, box] of [["right", right], ["left", left]] as const) {
+      if (!occupied.some((o) => overlaps(o, box))) {
+        labels[p.id] = side;
+        occupied.push(box);
+        break;
+      }
+    }
+  }
+  return { labels, stacks, stacked };
+}

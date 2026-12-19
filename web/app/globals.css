@@ -226,3 +226,23 @@
   background: #000000;
   border-color: #000000;
 }
+
+/* Pin names beside/below pins from zoom 15 (MapView RestaurantMarker). The colour is set
+   inline (Type colour at AA contrast, lib/labelColor.ts); a thin white outline keeps it
+   readable over roads and other labels. Two lines at most. */
+.pin-label {
+  width: max-content;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 15px;
+  pointer-events: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  -webkit-text-stroke: 1px #ffffff; /* half of it sits outside the glyph */
+  paint-order: stroke fill;
+  text-shadow: 0 0 1px #ffffff;
+}

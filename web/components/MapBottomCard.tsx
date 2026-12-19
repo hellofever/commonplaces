@@ -2,7 +2,9 @@
 
 import { useEffect, useState, type RefObject } from "react";
 import { useMap } from "@vis.gl/react-google-maps";
+import { X } from "@phosphor-icons/react";
 import { RestaurantCardContent } from "./RestaurantCardContent";
+import { PHOSPHOR_ICON_MAP, tagIcon, tagMapColor } from "@/lib/tags";
 import { animateFocusOnRestaurant } from "./MapView";
 import type { Restaurant } from "@/lib/types";
 
@@ -96,6 +98,71 @@ export function MapBottomCard({
         locateActive={locateActive}
         closeButtonPosition="corner"
       />
+    </div>
+  );
+}
+
+// Places in a stack that still overlap after zooming in, as 48px rows. Picking one
+// selects it (the normal map card then takes over).
+export function MapStackCard({
+  restaurants,
+  onPick,
+  onClose,
+  variant = "floating",
+}: {
+  restaurants: Restaurant[];
+  onPick: (restaurant: Restaurant) => void;
+  onClose: () => void;
+  variant?: "floating" | "sheet";
+}) {
+  const list = (
+    <>
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-sm font-medium text-black/60 dark:text-white/60">{restaurants.length} places here</span>
+        <button
+          onClick={onClose}
+          aria-label="Close"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-black/60 hover:bg-black/5 dark:text-white/60 dark:hover:bg-white/10"
+        >
+          <X size={18} weight="bold" />
+        </button>
+      </div>
+      <ul className="max-h-[40dvh] overflow-y-auto">
+        {restaurants.map((r) => {
+          const Icon = PHOSPHOR_ICON_MAP[tagIcon(r.primaryTag)];
+          return (
+            <li key={r.id}>
+              <button
+                onClick={() => onPick(r)}
+                className="flex h-12 w-full items-center gap-3 rounded-lg px-1 text-left hover:bg-black/5 dark:hover:bg-white/10"
+              >
+                <span
+                  className="flex h-7 w-7 flex-none items-center justify-center rounded-full border-2 border-white shadow"
+                  style={{ background: tagMapColor(r.primaryTag) }}
+                >
+                  <Icon size={14} weight="bold" color="#ffffff" />
+                </span>
+                <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
+                {r.primaryTag && (
+                  <span className="flex-none text-sm text-black/50 dark:text-white/50">{r.primaryTag.name}</span>
+                )}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+  if (variant === "sheet") {
+    return (
+      <div className="w-full animate-in slide-in-from-bottom-10 fade-in duration-200">
+        <div className="rounded-t-2xl bg-white px-5 pb-6 pt-4 shadow-xl dark:bg-zinc-900">{list}</div>
+      </div>
+    );
+  }
+  return (
+    <div className="absolute inset-x-4 bottom-4 z-10 mx-auto w-auto max-w-[520px] rounded-xl bg-white px-5 pb-5 pt-4 shadow-xl dark:bg-zinc-900">
+      {list}
     </div>
   );
 }

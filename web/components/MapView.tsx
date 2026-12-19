@@ -5,11 +5,13 @@ import { APIProvider, Map, AdvancedMarker, useMap, useAdvancedMarkerRef } from "
 import { MarkerClusterer, SuperClusterAlgorithm, type Cluster, type Renderer } from "@googlemaps/markerclusterer";
 import { Compass, Funnel, GpsFix, Target, Warning } from "@phosphor-icons/react";
 import { PHOSPHOR_ICON_MAP, tagIcon, tagMapColor } from "@/lib/tags";
+import { labelColor } from "@/lib/labelColor";
+import { EMPTY_LAYOUT, LABEL_MAX_WIDTH, layoutPins, type PinLayout, type PinPoint } from "@/lib/pinLayout";
 import { useClusteringEnabled } from "@/lib/preferences";
 import { DESTINATION_BIAS_RADIUS_METERS, distanceMeters, nearestRadiusMeters } from "@/lib/geo";
 import { useRestaurantUI } from "./AppShell";
 import { MapControlsDrawer } from "./MapControlsDrawer";
-import { MapBottomCard } from "./MapBottomCard";
+import { MapBottomCard, MapStackCard } from "./MapBottomCard";
 import { DestinationButton } from "./DestinationButton";
 import { DoubleTapDragZoom } from "./DoubleTapDragZoom";
 import { matchesFilters } from "./ListFilters";
@@ -22,9 +24,15 @@ import type { Destination } from "@/lib/destinations";
 // restaurant, e.g. after the user pans away) can re-run the same camera move as
 // a marker click, rather than a second hand-rolled zoom constant.
 export const FOCUS_ZOOM = 16;
-// supercluster stops clustering past its maxZoom (16 by default), so expansion zooms run
-// up to 17 -- markers sharing (almost) the same spot only separate there.
-const CLUSTER_MAX_ZOOM = 17;
+// From this zoom names show beside pins and overlapping pins stack instead of
+// clustering (same as the iOS map). Clusters only exist below it, so a cluster tap
+// always lands here or closer.
+export const LABEL_ZOOM = 15;
+// supercluster clusters at zooms up to its maxZoom; stopping one short of LABEL_ZOOM
+// hands over to stacks there.
+const CLUSTER_ALGORITHM_MAX_ZOOM = LABEL_ZOOM - 1;
+// Stack taps zoom in 2 levels; past this they open the list straight away.
+const STACK_LIST_ZOOM = 19;
 // Fixed recenter zoom on a destination switch -- a bit wider than a single-restaurant
 // focus so a whole city reads reasonably, though a country-sized destination (e.g.
 // "Mexico") will still look too zoomed-in at this level. Getting that right needs
@@ -183,9 +191,9 @@ function InitialView({
     const timeout = setTimeout(fitAll, INITIAL_LOCATION_TIMEOUT_MS);
     navigator.geolocation.getCurrentPosition(
       (position) => {
+        const point = rememberFix(position);
         if (settled || !map) return;
         clearTimeout(timeout);
-        const point = { lat: position.coords.latitude, lng: position.coords.longitude };
         const { restaurants: pins, destination: dest } = latest.current;
         const outside =
           dest?.lat != null &&
@@ -263,11 +271,17 @@ function isGeoTagged(r: Restaurant): r is GeoRestaurant {
 const RestaurantMarker = memo(function RestaurantMarker({
   restaurant,
   isSelected,
+  label,
+  stacked,
   onSelect,
   registerMarker,
 }: {
   restaurant: GeoRestaurant;
   isSelected: boolean;
+  // Which side its name shows on (zoom 15+, where it fits), or none.
+  label: "right" | "left" | null;
+  // Drawn as part of a stack instead (see StackMarker).
+  stacked: boolean;
   onSelect: (restaurant: Restaurant) => void;
   // Stable (see ClusteredMarkers' useCallback with empty deps) so passing it here
   // doesn't defeat this component's own React.memo.
@@ -280,6 +294,11 @@ const RestaurantMarker = memo(function RestaurantMarker({
     return () => registerMarker(restaurant.id, null);
   }, [restaurant.id, marker, registerMarker]);
 
+  // The last side a name was shown on, so it can fade out where it was.
+  const [lastSide, setLastSide] = useState<"right" | "left">("right");
+  if (label && label !== lastSide) setLastSide(label);
+  const side = label ?? lastSide;
+
   const Icon = PHOSPHOR_ICON_MAP[tagIcon(restaurant.primaryTag)];
   const color = tagMapColor(restaurant.primaryTag);
   return (
@@ -287,30 +306,114 @@ const RestaurantMarker = memo(function RestaurantMarker({
       ref={markerRef}
       position={{ lat: restaurant.lat, lng: restaurant.lng }}
       onClick={() => onSelect(restaurant)}
+      zIndex={isSelected ? 2000 : undefined}
     >
-      {/* Fixed-size wrapper keeps the marker's anchor point stable -- the halo and
-          scale transform below are purely visual and must never grow this box, or the
-          pin would appear to shift position when selected. */}
-      <div className="relative flex h-8 w-8 items-center justify-center">
-        {isSelected && (
-          <span
-            aria-hidden
-            className="absolute inset-0 -z-10 -m-2 animate-ping rounded-full opacity-40 [animation-duration:2s]"
-            style={{ background: color }}
-          />
-        )}
+      {/* Fixed-size wrapper keeps the marker's anchor point stable -- the tap area,
+          scale and name below are visual only and must never grow this box, or the pin
+          would appear to shift position. */}
+      <div
+        className={`relative flex h-8 w-8 items-center justify-center transition-opacity duration-200 ${
+          stacked ? "pointer-events-none invisible opacity-0" : ""
+        }`}
+      >
+        {/* 48px tap area around the 32px pin. */}
+        <span aria-hidden className="absolute -inset-2 rounded-full" />
         <div
-          className={`flex h-8 w-8 items-center justify-center rounded-full border-2 border-white shadow transition-transform duration-150 ${
-            isSelected ? "scale-110" : ""
+          className={`flex h-8 w-8 origin-bottom items-center justify-center rounded-full border-2 border-white shadow transition-transform duration-200 ease-in-out ${
+            isSelected ? "scale-150" : ""
           }`}
           style={{ background: color }}
         >
           <Icon size={16} weight="bold" color="#ffffff" />
         </div>
+        {isSelected ? (
+          <span className="pin-label absolute left-1/2 top-full mt-1 -translate-x-1/2 text-center" style={{ color: labelColor(restaurant.primaryTag), maxWidth: LABEL_MAX_WIDTH }}>
+            {restaurant.name}
+          </span>
+        ) : (
+          <span
+            aria-hidden={!label}
+            className={`pin-label absolute top-1/2 -translate-y-1/2 transition-opacity duration-200 ${
+              side === "right" ? "left-full ml-1 text-left" : "right-full mr-1 text-right"
+            } ${label ? "opacity-100" : "opacity-0"}`}
+            style={{ color: labelColor(restaurant.primaryTag), maxWidth: LABEL_MAX_WIDTH }}
+          >
+            {restaurant.name}
+          </span>
+        )}
       </div>
     </AdvancedMarker>
   );
 });
+
+// Overlapping pins at zoom 15+: the first place's pin with a count. Tapping zooms in 2
+// levels around it; if they still overlap there, the list opens in the map card.
+function StackMarker({
+  position,
+  restaurants,
+  onTap,
+}: {
+  position: google.maps.LatLngLiteral;
+  restaurants: GeoRestaurant[];
+  onTap: () => void;
+}) {
+  const top = restaurants[0];
+  const Icon = PHOSPHOR_ICON_MAP[tagIcon(top.primaryTag)];
+  return (
+    <AdvancedMarker position={position} onClick={onTap} zIndex={1500}>
+      <div className="relative flex h-8 w-8 items-center justify-center">
+        <span aria-hidden className="absolute -inset-2 rounded-full" />
+        <div
+          className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-white shadow"
+          style={{ background: tagMapColor(top.primaryTag) }}
+        >
+          <Icon size={16} weight="bold" color="#ffffff" />
+        </div>
+        <span className="cluster-pin absolute -right-2 -top-2 flex h-5 min-w-5 items-center justify-center rounded-full border px-1 text-[11px] font-bold leading-none text-[#ff2139] shadow">
+          {restaurants.length}
+        </span>
+      </div>
+    </AdvancedMarker>
+  );
+}
+
+// Canvas text measuring for the label layout (same font as .pin-label in globals.css).
+let measureContext: CanvasRenderingContext2D | null = null;
+function measureLabel(name: string) {
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  if (!measureContext) return { width: LABEL_MAX_WIDTH, height: 30 };
+  const family = getComputedStyle(document.body).fontFamily || "sans-serif";
+  measureContext.font = `600 12px ${family}`;
+  const width = measureContext.measureText(name).width + 2;
+  return width > LABEL_MAX_WIDTH ? { width: LABEL_MAX_WIDTH, height: 30 } : { width, height: 16 };
+}
+
+// Screen positions of the pins currently in view, for layoutPins.
+function pinPoints(map: google.maps.Map, restaurants: GeoRestaurant[], selectedId: string | null): PinPoint[] | null {
+  const proj = map.getProjection();
+  const center = map.getCenter();
+  const zoom = map.getZoom();
+  const bounds = map.getBounds();
+  if (!proj || !center || zoom === undefined || !bounds) return null;
+  const c = proj.fromLatLngToPoint(center);
+  if (!c) return null;
+  const div = map.getDiv();
+  const scale = 2 ** zoom;
+  const points: PinPoint[] = [];
+  for (const r of restaurants) {
+    if (!bounds.contains({ lat: r.lat, lng: r.lng })) continue;
+    const p = proj.fromLatLngToPoint(new google.maps.LatLng(r.lat, r.lng));
+    if (!p) continue;
+    points.push({
+      id: r.id,
+      x: (p.x - c.x) * scale + div.clientWidth / 2,
+      y: (p.y - c.y) * scale + div.clientHeight / 2,
+      name: r.name,
+      selected: r.id === selectedId,
+    });
+  }
+  return points;
+}
 
 // Groups RestaurantMarkers with @googlemaps/markerclusterer so dense areas collapse
 // into a single cluster pin instead of every AdvancedMarker rendering individually --
@@ -434,15 +537,10 @@ function zoomIntoCluster(
     return;
   }
   const current = map.getZoom() ?? DESTINATION_ZOOM;
-  const fitZoom = Math.min(
-    getBoundsZoom(cluster.bounds, { width, height }),
-    CLUSTER_MAX_ZOOM,
-  );
-  const expansion = Math.min(
-    algorithm.fullExpansionZoom(cluster) ?? fitZoom,
-    CLUSTER_MAX_ZOOM,
-  );
-  const zoom = Math.max(expansion, current);
+  const fitZoom = getBoundsZoom(cluster.bounds, { width, height });
+  const expansion = algorithm.fullExpansionZoom(cluster) ?? fitZoom;
+  // Always at least LABEL_ZOOM, where names show and clusters give way to stacks.
+  const zoom = Math.max(Math.min(expansion, LABEL_ZOOM + 2), LABEL_ZOOM, current);
   const c = cluster.bounds.getCenter();
   animateZoomAround(
     map,
@@ -613,11 +711,14 @@ function ClusteredMarkers({
   restaurants,
   selectedId,
   onSelect,
+  onOpenStack,
   enabled,
 }: {
   restaurants: GeoRestaurant[];
   selectedId: string | null;
   onSelect: (restaurant: Restaurant) => void;
+  // A stack that still overlaps after zooming in: show its places as a list.
+  onOpenStack: (ids: string[]) => void;
   // Settings > Map > "Marker clustering" (see lib/preferences.ts), device-local. MapView
   // remounts this whole component (via a `key` swap) whenever this flips, so there's
   // never a stale clusterer holding markers hidden after switching to "off" -- simpler
@@ -634,7 +735,7 @@ function ClusteredMarkers({
 
   useEffect(() => {
     if (!map || !enabled) return;
-    const algorithm = new ExpandableSuperCluster({});
+    const algorithm = new ExpandableSuperCluster({ maxZoom: CLUSTER_ALGORITHM_MAX_ZOOM });
     // The tapped cluster, waiting for its pins to spread out once the camera lands.
     let pending: {
       markers: google.maps.marker.AdvancedMarkerElement[];
@@ -719,14 +820,82 @@ function ClusteredMarkers({
   // on `restaurants` would fire once per list change, missing that later per-marker
   // attach entirely, which is exactly why the clusterer silently received zero markers
   // the first time this was wired up.
+  //
+  // Batched to one re-cluster per frame: every pin registers on its own as it mounts,
+  // and re-clustering for each of a few hundred pins made the first draw slow on phones.
+  const flushScheduled = useRef(false);
   const registerMarker = useCallback((id: string, marker: google.maps.marker.AdvancedMarkerElement | null) => {
     if (marker) markersRef.current.set(id, marker);
     else markersRef.current.delete(id);
-    if (clustererRef.current) {
-      clustererRef.current.clearMarkers();
+    if (flushScheduled.current) return;
+    flushScheduled.current = true;
+    requestAnimationFrame(() => {
+      flushScheduled.current = false;
+      if (!clustererRef.current) return;
+      clustererRef.current.clearMarkers(true);
       clustererRef.current.addMarkers([...markersRef.current.values()]);
-    }
+    });
   }, []);
+
+  // Names and stacks (zoom 15+), worked out again whenever the map stops moving or the
+  // pins/selection change.
+  const [layout, setLayout] = useState<PinLayout>(EMPTY_LAYOUT);
+  const latest = useRef({ restaurants, selectedId });
+  useEffect(() => {
+    latest.current = { restaurants, selectedId };
+  });
+  // A stack that was just tapped: if it still overlaps once the zoom lands, list it.
+  const pendingStack = useRef<{ ids: string[]; zoom: number } | null>(null);
+  const onOpenStackRef = useRef(onOpenStack);
+  useEffect(() => {
+    onOpenStackRef.current = onOpenStack;
+  });
+
+  const relayout = useCallback(() => {
+    if (!map) return;
+    const zoom = map.getZoom() ?? 0;
+    if (zoom < LABEL_ZOOM - 0.01) {
+      setLayout((prev) => (prev === EMPTY_LAYOUT ? prev : EMPTY_LAYOUT));
+      pendingStack.current = null;
+      return;
+    }
+    const points = pinPoints(map, latest.current.restaurants, latest.current.selectedId);
+    if (!points) return;
+    const next = layoutPins(points, measureLabel);
+    setLayout(next);
+    // Only once the zoom has landed ("idle" can also fire between animation frames).
+    const pending = pendingStack.current;
+    if (pending && zoom >= pending.zoom - 0.01) {
+      pendingStack.current = null;
+      const still = next.stacks.find((st) => pending.ids.every((id) => st.ids.includes(id)));
+      if (still) onOpenStackRef.current(still.ids);
+    }
+  }, [map]);
+
+  useEffect(() => {
+    if (!map) return;
+    const listener = map.addListener("idle", relayout);
+    return () => listener.remove();
+  }, [map, relayout]);
+
+  // New pins or a new selection: lay out again (after the markers have rendered).
+  useEffect(() => {
+    const frame = requestAnimationFrame(relayout);
+    return () => cancelAnimationFrame(frame);
+  }, [restaurants, selectedId, relayout]);
+
+  const byId = useMemo(() => new globalThis.Map(restaurants.map((r) => [r.id, r])), [restaurants]);
+
+  function handleStackTap(ids: string[], position: google.maps.LatLngLiteral) {
+    if (!map) return;
+    const zoom = map.getZoom() ?? LABEL_ZOOM;
+    if (zoom >= STACK_LIST_ZOOM) {
+      onOpenStack(ids);
+      return;
+    }
+    pendingStack.current = { ids, zoom: zoom + 2 };
+    animateZoomAround(map, position, zoom + 2, visibleMapPadding(map, null), relayout);
+  }
 
   return (
     <>
@@ -735,10 +904,28 @@ function ClusteredMarkers({
           key={r.id}
           restaurant={r}
           isSelected={r.id === selectedId}
+          label={layout.labels[r.id] ?? null}
+          stacked={layout.stacked.has(r.id)}
           onSelect={onSelect}
           registerMarker={registerMarker}
         />
       ))}
+      {layout.stacks.map((stack) => {
+        const members = stack.ids.map((id) => byId.get(id)).filter((r): r is GeoRestaurant => !!r);
+        if (members.length < 2) return null;
+        const position = {
+          lat: members.reduce((sum, r) => sum + r.lat, 0) / members.length,
+          lng: members.reduce((sum, r) => sum + r.lng, 0) / members.length,
+        };
+        return (
+          <StackMarker
+            key={stack.ids.join(",")}
+            position={position}
+            restaurants={members}
+            onTap={() => handleStackTap(stack.ids, position)}
+          />
+        );
+      })}
     </>
   );
 }
@@ -895,7 +1082,9 @@ export function animateFocusOnRestaurant(
   overlayEl: HTMLElement | null
 ) {
   if (restaurant.lat == null || restaurant.lng == null) return;
-  const target = { lat: restaurant.lat, lng: restaurant.lng, zoom: FOCUS_ZOOM };
+  // Never zooms out: already closer than FOCUS_ZOOM stays at that zoom.
+  const zoom = Math.max(map.getZoom() ?? FOCUS_ZOOM, FOCUS_ZOOM);
+  const target = { lat: restaurant.lat, lng: restaurant.lng, zoom };
 
   const offsetY = verticalCenterOffset(map.getDiv(), overlayEl);
   const projection = map.getProjection();
@@ -913,14 +1102,14 @@ export function animateFocusOnRestaurant(
     animateCameraTo(map, target);
     return;
   }
-  const scale = Math.pow(2, FOCUS_ZOOM);
+  const scale = Math.pow(2, zoom);
   const adjustedCenterPoint = new google.maps.Point(restaurantPoint.x, restaurantPoint.y + offsetY / scale);
   const adjustedCenter = projection.fromPointToLatLng(adjustedCenterPoint);
   if (!adjustedCenter) {
     animateCameraTo(map, target);
     return;
   }
-  animateCameraTo(map, { lat: adjustedCenter.lat(), lng: adjustedCenter.lng(), zoom: FOCUS_ZOOM });
+  animateCameraTo(map, { lat: adjustedCenter.lat(), lng: adjustedCenter.lng(), zoom });
 }
 
 // The Maps JS API has no synchronous "what zoom would fitBounds pick" query -- this
@@ -1018,6 +1207,20 @@ function DeactivateLocateOnDrag({ active, onInteract }: { active: boolean; onInt
 // also drives the "you are here" dot's pulse and is shared by the mobile and desktop
 // copies of this button.
 export type LocateMode = "free" | "centred" | "nearby";
+
+// The last position this page saw (opening view or Locate), so Locate can act on it
+// instantly instead of waiting 1-3 s for a fresh fix.
+let lastFix: { point: { lat: number; lng: number }; at: number } | null = null;
+
+function rememberFix(position: GeolocationPosition) {
+  const point = { lat: position.coords.latitude, lng: position.coords.longitude };
+  lastFix = { point, at: Date.now() };
+  return point;
+}
+
+function recentFix(maxAgeMs: number) {
+  return lastFix && Date.now() - lastFix.at <= maxAgeMs ? lastFix.point : null;
+}
 const NEARBY_COUNT = 10;
 
 function LocateMeButton({
@@ -1026,6 +1229,7 @@ function LocateMeButton({
   destination,
   userLocation,
   restaurants,
+  selected,
   cardRef,
   onLocated,
   onModeChange,
@@ -1037,6 +1241,8 @@ function LocateMeButton({
   destination: Destination | null;
   userLocation: { lat: number; lng: number } | null;
   restaurants: GeoRestaurant[];
+  // With a place selected, Locate frames you and it together above the card.
+  selected: GeoRestaurant | null;
   cardRef: RefObject<HTMLDivElement | null>;
   onLocated: (position: { lat: number; lng: number }) => void;
   onModeChange: (mode: LocateMode) => void;
@@ -1046,37 +1252,73 @@ function LocateMeButton({
   const map = useMap();
   const [locating, setLocating] = useState(false);
 
+  // Acts on a position: outside the destination it says so, otherwise it centres on
+  // you, or frames you and the selected place together.
+  function goTo(point: { lat: number; lng: number }, refining: boolean) {
+    // Same radius the Places search route biases toward (see lib/geo.ts) -- if the
+    // user's actual position isn't even within that zone, centering the map there
+    // would just pan away from the whole destination, so bail out instead.
+    if (
+      destination?.lat != null &&
+      destination?.lng != null &&
+      distanceMeters(point, { lat: destination.lat, lng: destination.lng }) > DESTINATION_BIAS_RADIUS_METERS
+    ) {
+      if (!refining) onOutOfArea();
+      return;
+    }
+    if (map) {
+      if (selected) fitPoints(map, [point, selected], cardRef.current);
+      else animateCameraTo(map, { ...point, zoom: map.getZoom() ?? FOCUS_ZOOM });
+    }
+    onLocated(point);
+  }
+
+  // Instant: a fix from the last minute (this page's, or the browser's own cached one)
+  // is used straight away; a fresh high-accuracy fix follows, and moves the map only if
+  // it lands more than 30 m away.
   function locate() {
     if (!navigator.geolocation) {
       onMessage("Location isn't available in this browser");
       return;
     }
-    setLocating(true);
+    const cached = recentFix(60_000);
+    let shown: { lat: number; lng: number } | null = null;
+    if (cached) {
+      shown = cached;
+      goTo(cached, false);
+    } else {
+      setLocating(true);
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          setLocating(false);
+          if (shown) return;
+          shown = rememberFix(position);
+          goTo(shown, false);
+        },
+        () => {},
+        { enableHighAccuracy: false, maximumAge: 60_000, timeout: 5_000 }
+      );
+    }
     navigator.geolocation.getCurrentPosition(
       (position) => {
-        const point = { lat: position.coords.latitude, lng: position.coords.longitude };
         setLocating(false);
-        // Same radius the Places search route biases toward (see lib/geo.ts) -- if the
-        // user's actual position isn't even within that zone, centering the map there
-        // would just pan away from the whole destination, so bail out instead.
-        if (
-          destination?.lat != null &&
-          destination?.lng != null &&
-          distanceMeters(point, { lat: destination.lat, lng: destination.lng }) > DESTINATION_BIAS_RADIUS_METERS
-        ) {
-          onOutOfArea();
-          return;
+        const point = rememberFix(position);
+        if (!shown) {
+          shown = point;
+          goTo(point, false);
+        } else if (distanceMeters(point, shown) > 30) {
+          shown = point;
+          goTo(point, true);
         }
-        if (map) animateCameraTo(map, { ...point, zoom: map.getZoom() ?? FOCUS_ZOOM });
-        onLocated(point);
       },
       (error) => {
         setLocating(false);
+        if (shown) return;
         onMessage(
           error.code === error.PERMISSION_DENIED ? "Location access is off" : "Couldn't get your location"
         );
       },
-      { enableHighAccuracy: true, timeout: 10_000 }
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 10_000 }
     );
   }
 
@@ -1199,6 +1441,25 @@ function fitAroundPoint(
   );
   const zoom = Math.min(getBoundsZoom(bounds, { width, height }), FOCUS_ZOOM);
   animateToVisibleCentre(map, point, zoom, pad);
+}
+
+// Frames several points (you and the selected place) in the visible area above the
+// card, no closer than FOCUS_ZOOM.
+function fitPoints(map: google.maps.Map, points: { lat: number; lng: number }[], card: HTMLElement | null) {
+  if (!map.getProjection()) return;
+  const div = map.getDiv();
+  const pad = visibleMapPadding(map, card);
+  // Room for the selected pin (drawn 1.5x above its point) and its name below.
+  pad.top += 24;
+  pad.bottom += 24;
+  const width = div.clientWidth - pad.left - pad.right;
+  const height = div.clientHeight - pad.top - pad.bottom;
+  if (width <= 0 || height <= 0) return;
+  const bounds = new google.maps.LatLngBounds();
+  points.forEach((p) => bounds.extend(p));
+  const zoom = Math.min(getBoundsZoom(bounds, { width, height }), FOCUS_ZOOM);
+  const c = bounds.getCenter();
+  animateToVisibleCentre(map, { lat: c.lat(), lng: c.lng() }, zoom, pad);
 }
 
 // Resets the camera to fit every currently loaded pin in view -- same fitBounds
@@ -1332,6 +1593,17 @@ export function MapView({
   const selectedRestaurant = selectedId
     ? (restaurants.find((r) => r.id === selectedId) ?? null)
     : null;
+  const selectedGeo = selectedRestaurant && isGeoTagged(selectedRestaurant) ? selectedRestaurant : null;
+  // Places in a tapped stack that still overlap: listed in the map card.
+  const [stackIds, setStackIds] = useState<string[] | null>(null);
+  const stackRestaurants = useMemo(
+    () => (stackIds ? restaurants.filter((r) => stackIds.includes(r.id)) : []),
+    [restaurants, stackIds]
+  );
+  const handleOpenStack = useCallback((ids: string[]) => {
+    setSelectedId(null);
+    setStackIds(ids);
+  }, []);
 
   // Guards against a stale-pin flash right after switching destinations: `restaurants`
   // still holds the previous destination's rows for the moment between the camera jump
@@ -1363,6 +1635,7 @@ export function MapView({
   // Tapping a pin pans the map to it, so locate-me drops back to free roam.
   const handleSelectMarker = useCallback((restaurant: Restaurant) => {
     setSelectedId(restaurant.id);
+    setStackIds(null);
     setLocateMode("free");
   }, []);
 
@@ -1415,7 +1688,10 @@ export function MapView({
           rotateControl={false}
           zoomControl={false}
           cameraControl={false}
-          onClick={() => setSelectedId(null)}
+          onClick={() => {
+            setSelectedId(null);
+            setStackIds(null);
+          }}
         >
           <RestoreCameraOnShow active={isActive} />
           <DoubleTapDragZoom />
@@ -1440,6 +1716,7 @@ export function MapView({
             restaurants={geoTagged}
             selectedId={selectedId}
             onSelect={handleSelectMarker}
+            onOpenStack={handleOpenStack}
             enabled={clusteringEnabled}
           />
           {userLocation && <UserLocationMarker position={userLocation} active={locateActive} />}
@@ -1480,6 +1757,7 @@ export function MapView({
               destination={activeDestination}
               userLocation={userLocation}
               restaurants={geoTagged}
+              selected={selectedGeo}
               cardRef={desktopCardRef}
               onLocated={handleLocated}
               onModeChange={setLocateMode}
@@ -1494,13 +1772,20 @@ export function MapView({
             onClose={() => setSelectedId(null)}
             overlayRef={desktopCardRef}
           />
+          {!selectedRestaurant && stackRestaurants.length > 0 && (
+            <MapStackCard
+              restaurants={stackRestaurants}
+              onPick={handleSelectMarker}
+              onClose={() => setStackIds(null)}
+            />
+          )}
         </div>
 
         {/* Mobile: one bottom-anchored flex column so the full-width card sliding in
             pushes the buttons up above it. */}
         <div className="absolute inset-x-0 bottom-0 z-20 flex flex-col gap-3 md:hidden">
           <div
-            className={`flex items-end justify-between gap-3 px-4 ${selectedRestaurant ? "" : "pb-4"}`}
+            className={`flex items-end justify-between gap-3 px-4 ${selectedRestaurant || stackRestaurants.length > 0 ? "" : "pb-4"}`}
           >
             <MapExpandButton
               open={drawerOpen}
@@ -1525,6 +1810,7 @@ export function MapView({
                   destination={activeDestination}
                   userLocation={userLocation}
                   restaurants={geoTagged}
+                  selected={selectedGeo}
                   cardRef={mobileCardRef}
                   onLocated={handleLocated}
                   onModeChange={setLocateMode}
@@ -1540,6 +1826,14 @@ export function MapView({
             variant="sheet"
             overlayRef={mobileCardRef}
           />
+          {!selectedRestaurant && stackRestaurants.length > 0 && (
+            <MapStackCard
+              restaurants={stackRestaurants}
+              onPick={handleSelectMarker}
+              onClose={() => setStackIds(null)}
+              variant="sheet"
+            />
+          )}
         </div>
         <MapControlsDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
       </div>
