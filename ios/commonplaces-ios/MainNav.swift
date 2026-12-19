@@ -122,6 +122,20 @@ struct SettingsView: View {
     @State private var listingProgress: String?
     @State private var listingResult: String?
 
+    /// "Last synced 12 min ago · 19 Dec 2026, 1:52 pm"
+    static func lastSyncedLabel(_ date: Date?, now: Date) -> String {
+        guard let date else { return "Not synced yet" }
+        let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
+        let ago = switch minutes {
+        case ..<1: "just now"
+        case ..<60: "\(minutes) min ago"
+        case ..<(24 * 60): "\(minutes / 60) hr ago"
+        default: "\(minutes / (24 * 60)) d ago"
+        }
+        let stamp = date.formatted(.dateTime.day().month(.abbreviated).year().hour().minute())
+        return "Last synced \(ago) · \(stamp)"
+    }
+
     private func checkListings() async {
         listingProgress = "…"
         let result = await store.checkAllListings { done, total in
@@ -172,8 +186,14 @@ struct SettingsView: View {
             } header: {
                 Text("Database")
             } footer: {
-                if store.listingsAvailable {
-                    Text(listingResult ?? "Compares every place in this destination with its Google listing. Changed places show a “Listing changed” pill.")
+                VStack(alignment: .leading, spacing: 6) {
+                    // Re-evaluates every 30s so "x min ago" stays current.
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        Text(Self.lastSyncedLabel(store.lastSyncedAt, now: context.date))
+                    }
+                    if store.listingsAvailable {
+                        Text(listingResult ?? "Check all listings compares every place in this destination with its Google listing. Changed places show a “Listing changed” pill.")
+                    }
                 }
             }
 

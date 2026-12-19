@@ -209,6 +209,8 @@ final class AppStore {
                 restaurants = rows
             }
             errorMessage = nil
+            lastSyncedAt = .now
+            UserDefaults.standard.set(lastSyncedAt, forKey: Self.lastSyncedKey)
             await loadListings(for: destinationId)
         } catch {
             errorMessage = error.localizedDescription
@@ -363,6 +365,13 @@ final class AppStore {
         await loadRestaurants()
         return row.id
     }
+
+    // MARK: Last sync
+
+    private static let lastSyncedKey = "lastSyncedAt"
+    /// When places last came back from Supabase (kept across launches; a launch that
+    /// uses the fresh disk copy doesn't count).
+    private(set) var lastSyncedAt: Date? = UserDefaults.standard.object(forKey: AppStore.lastSyncedKey) as? Date
 
     // MARK: Google listing changes (0014; see Listing.swift)
 
