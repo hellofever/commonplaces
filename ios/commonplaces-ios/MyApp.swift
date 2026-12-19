@@ -14,7 +14,7 @@ struct CommonplacesApp: App {
                 .preferredColorScheme(appearance.colorScheme)
                 // Brand red is the app's primary colour (replaces iOS's default blue).
                 .tint(Color.accentColor)
-                // Coming back to the app: refresh unless the saved copy is still fresh.
+                // Coming back to the app: ask Supabase what changed and download only that.
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active, store.session != nil {
                         Task { await store.refresh() }

@@ -169,20 +169,18 @@ struct SettingsView: View {
                         if isSyncing { ProgressView() }
                     }
                 }
-                if store.listingsAvailable {
-                    Button {
-                        Task { await checkListings() }
-                    } label: {
-                        HStack {
-                            Text("Check all listings")
-                            Spacer()
-                            if let listingProgress {
-                                Text(listingProgress).foregroundStyle(.secondary).monospacedDigit()
-                            }
+                Button {
+                    Task { await checkListings() }
+                } label: {
+                    HStack {
+                        Text("Check all listings")
+                        Spacer()
+                        if let listingProgress {
+                            Text(listingProgress).foregroundStyle(.secondary).monospacedDigit()
                         }
                     }
-                    .disabled(listingProgress != nil)
                 }
+                .disabled(listingProgress != nil)
             } header: {
                 Text("Database")
             } footer: {
@@ -191,9 +189,7 @@ struct SettingsView: View {
                     TimelineView(.periodic(from: .now, by: 30)) { context in
                         Text(Self.lastSyncedLabel(store.lastSyncedAt, now: context.date))
                     }
-                    if store.listingsAvailable {
-                        Text(listingResult ?? "Check all listings compares every place in this destination with its Google listing. Changed places show a “Listing changed” pill.")
-                    }
+                    Text(listingResult ?? "Check all listings compares every place in this destination with its Google listing. Changed places show a “Listing changed” pill.")
                 }
             }
 

@@ -2,7 +2,7 @@ import Foundation
 
 // Google listing change tracking, same rules as web/lib/listing.ts and
 // supabase/migrations/0014_listing_updates.sql: changes are measured against the
-// listing as last accepted (listing_snapshot), not the place's own fields, so a
+// listing as last accepted (restaurant_listings.snapshot), not the place's own fields, so a
 // deliberate edit never counts as a listing change.
 
 nonisolated struct ListingSnapshot: Codable, Equatable {
@@ -174,33 +174,25 @@ nonisolated enum ListingField: CaseIterable, Hashable {
     }
 }
 
-/// A place's listing-tracking columns, loaded separately from the places so the app
-/// keeps working if the 0014 migration hasn't been applied yet.
+/// A place's listing-tracking row (restaurant_listings) as the places query embeds it:
+/// the pending update, if any, and when it was last checked.
 nonisolated struct ListingState: Decodable {
-    let id: UUID
-    var snapshot: ListingSnapshot?
-    var update: ListingSnapshot?
+    var pending: ListingSnapshot?
     var checkedAt: Date?
 
     enum CodingKeys: String, CodingKey {
-        case id
-        case snapshot = "listing_snapshot"
-        case update = "listing_update"
-        case checkedAt = "listing_checked_at"
+        case pending
+        case checkedAt = "checked_at"
     }
 
-    init(id: UUID, snapshot: ListingSnapshot?, update: ListingSnapshot?, checkedAt: Date?) {
-        self.id = id
-        self.snapshot = snapshot
-        self.update = update
+    init(pending: ListingSnapshot?, checkedAt: Date?) {
+        self.pending = pending
         self.checkedAt = checkedAt
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(UUID.self, forKey: .id)
-        snapshot = try? c.decodeIfPresent(ListingSnapshot.self, forKey: .snapshot)
-        update = try? c.decodeIfPresent(ListingSnapshot.self, forKey: .update)
+        pending = try? c.decodeIfPresent(ListingSnapshot.self, forKey: .pending)
         checkedAt = (try c.decodeIfPresent(String.self, forKey: .checkedAt)).flatMap(Self.parseDate)
     }
 
@@ -216,23 +208,26 @@ nonisolated struct ListingState: Decodable {
     static let recheckAfter: TimeInterval = 30 * 24 * 60 * 60
 }
 
-/// Write payload for the listing columns (explicit nulls).
-nonisolated struct ListingUpdatePayload: Encodable {
+/// Upsert payload for restaurant_listings (explicit nulls). The snapshot is only sent
+/// when it should change, so an existing baseline is kept.
+nonisolated struct ListingUpsert: Encodable {
+    var restaurantId: UUID
     var snapshot: ListingSnapshot?
     var includeSnapshot: Bool
-    var update: ListingSnapshot?
+    var pending: ListingSnapshot?
     var checkedAt: Date
 
     enum CodingKeys: String, CodingKey {
-        case snapshot = "listing_snapshot"
-        case update = "listing_update"
-        case checkedAt = "listing_checked_at"
+        case restaurantId = "restaurant_id"
+        case snapshot, pending
+        case checkedAt = "checked_at"
     }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(restaurantId, forKey: .restaurantId)
         if includeSnapshot { try c.encode(snapshot, forKey: .snapshot) }
-        try c.encode(update, forKey: .update)
+        try c.encode(pending, forKey: .pending)
         try c.encode(ISO8601DateFormatter().string(from: checkedAt), forKey: .checkedAt)
     }
 }

@@ -22,6 +22,17 @@ final class AppStore {
     private var restaurantCache: [UUID: [Restaurant]] = [:]
     private let lastDestinationKey = "lastDestinationId"
 
+    /// The columns both the full list and single-place fetches ask for. Only the
+    /// listing's pending update and check time come along; the accepted snapshot is
+    /// fetched when a check needs it, so it doesn't double every download.
+    private static let restaurantSelect = """
+        id, name, lat, lng, address, phone, website, price_level,
+        google_place_id, notes, is_favourite, opening_hours,
+        primary_tag:tags!restaurants_primary_tag_id_fkey(id, kind, name, color, icon),
+        restaurant_tags(tag:tags(id, kind, name, color, icon)),
+        listing:restaurant_listings(pending, checked_at)
+        """
+
     var activeDestination: Destination? {
         destinations.first { $0.id == activeDestinationId }
     }
@@ -72,6 +83,7 @@ final class AppStore {
                 destinations = []
                 restaurants = []
                 restaurantCache = [:]
+                tagOptions = []
                 activeDestinationId = nil
                 hasLoadedFromNetwork = false
                 DiskCache.clearAll()
@@ -89,39 +101,98 @@ final class AppStore {
         try? await supabase.auth.signOut()
     }
 
-    /// Fetches destinations, settings and the active destination's places in parallel.
-    /// Skipped when the saved copy is only a few minutes old, unless forced.
+    // MARK: Refreshing
+
+    /// What the server has now, as small hashes (supabase/migrations/0015_sync_state.sql).
+    nonisolated struct SyncState: Decodable {
+        let places: [String: String]
+        let tags: String?
+        let destinations: String?
+        let settings: String?
+
+        func placesVersion(_ destinationId: UUID) -> String {
+            // Places embed tag names and colours, so a tag edit also makes them stale.
+            "\(places[destinationId.uuidString.lowercased()] ?? "none")/\(tags ?? "")"
+        }
+    }
+
+    private func fetchSyncState() async -> SyncState? {
+        do {
+            let state: SyncState = try await supabase.rpc("sync_state").execute().value
+            return state
+        } catch {
+            return nil
+        }
+    }
+
+    /// Launch and back-to-front both call this; a second call within a few seconds
+    /// is dropped.
+    private var lastCheckAt: Date?
+
+    /// Asks the server what changed (a few hundred bytes) and downloads only that:
+    /// destinations, settings and the active destination's places each come down only
+    /// when their hash differs from the saved copy. `force` downloads everything.
     func refresh(force: Bool = false) async {
-        let restaurantsFresh = activeDestinationId.map { DiskCache.isFresh(DiskCache.restaurantsFile($0)) } ?? false
-        if !force && hasCachedData && DiskCache.isFresh(DiskCache.destinationsFile) && restaurantsFresh {
+        if !force, let lastCheckAt, -lastCheckAt.timeIntervalSinceNow < 10 { return }
+        lastCheckAt = .now
+        let state = await fetchSyncState()
+        let settingsVersion = state?.settings ?? "none"
+
+        // No answer (offline, or the function isn't there): fall back to a full refresh.
+        let full = force || state == nil || !hasCachedData
+        let needDestinations = full || DiskCache.version(of: DiskCache.destinationsFile) != state?.destinations
+        let needSettings = full || DiskCache.version(of: DiskCache.settingsFile) != settingsVersion
+        let guessedId = activeDestinationId
+        let needPlaces = full || guessedId.map { id in
+            DiskCache.version(of: DiskCache.restaurantsFile(id)) != state?.placesVersion(id)
+        } ?? true
+
+        if !needDestinations && !needSettings && !needPlaces {
             hasLoadedFromNetwork = true
+            markSynced()
+            LaunchTimer.mark("nothing changed")
             return
         }
+
         // Start the likely destination's places at the same time as the rest.
-        let guessedId = activeDestinationId
-        async let destinationsData = fetchDestinationsData()
-        async let settings = fetchUserSettings()
-        async let guessedRestaurants: Void = loadRestaurants(forOptional: guessedId)
-        do {
-            let data = try await destinationsData
-            destinations = try JSONDecoder().decode([Destination].self, from: data)
-            DiskCache.write(data, to: DiskCache.destinationsFile)
-        } catch {
-            errorMessage = error.localizedDescription
+        async let destinationsData: Data? = needDestinations ? fetchDestinationsData() : nil
+        async let settings: UserSettings?? = needSettings ? fetchUserSettings() : nil
+        async let guessedRestaurants: Void = needPlaces
+            ? loadRestaurants(forOptional: guessedId, version: guessedId.flatMap { state?.placesVersion($0) })
+            : ()
+        if needDestinations {
+            do {
+                if let data = try await destinationsData {
+                    destinations = try JSONDecoder().decode([Destination].self, from: data)
+                    DiskCache.write(data, to: DiskCache.destinationsFile, version: state?.destinations)
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
-        let fetchedSettings = try? await settings
-        if let fetchedSettings, let encoded = try? JSONEncoder().encode(fetchedSettings) {
-            DiskCache.write(encoded, to: DiskCache.settingsFile)
+        var fetchedSettings: UserSettings?
+        if needSettings, let result = try? await settings {
+            fetchedSettings = result
+            if let result, let encoded = try? JSONEncoder().encode(result) {
+                DiskCache.write(encoded, to: DiskCache.settingsFile, version: settingsVersion)
+            } else {
+                DiskCache.setVersion(settingsVersion, for: DiskCache.settingsFile)
+            }
+            clusteringEnabled = result?.clusteringEnabled ?? clusteringEnabled
+        } else {
+            fetchedSettings = DiskCache.read(UserSettings.self, from: DiskCache.settingsFile)
         }
-        clusteringEnabled = fetchedSettings?.clusteringEnabled ?? clusteringEnabled
         _ = await guessedRestaurants
         let picked = pickDestination(settings: fetchedSettings)
         if picked != activeDestinationId || restaurantCache[picked ?? UUID()] == nil {
             activeDestinationId = picked
             restaurants = picked.flatMap { restaurantCache[$0] } ?? []
-            await loadRestaurants()
+            if let picked {
+                await loadRestaurants(for: picked, version: state?.placesVersion(picked))
+            }
         }
         hasLoadedFromNetwork = true
+        markSynced()
         LaunchTimer.mark("network pins ready (\(restaurants.count))")
     }
 
@@ -165,6 +236,7 @@ final class AppStore {
         restaurants = restaurantCache[id]
             ?? DiskCache.read([Restaurant].self, from: DiskCache.restaurantsFile(id))
             ?? []
+        tagOptions = DiskCache.read([Tag].self, from: DiskCache.tagsFile(id)) ?? []
         UserDefaults.standard.set(id.uuidString, forKey: lastDestinationKey)
         if let userId = session?.user.id {
             _ = try? await supabase
@@ -172,48 +244,74 @@ final class AppStore {
                 .upsert(LastDestinationUpdate(userId: userId, lastDestinationId: id), onConflict: "user_id")
                 .execute()
         }
-        await loadRestaurants()
+        // Only download the places if the saved copy is behind.
+        let state = await fetchSyncState()
+        if let state, !restaurants.isEmpty,
+           DiskCache.version(of: DiskCache.restaurantsFile(id)) == state.placesVersion(id) {
+            return
+        }
+        await loadRestaurants(for: id, version: state?.placesVersion(id))
     }
 
+    /// Downloads the active destination's places, whatever the saved copy says.
     func loadRestaurants() async {
         guard let destinationId = activeDestinationId else { return }
-        await loadRestaurants(for: destinationId)
+        await loadRestaurants(for: destinationId, version: nil)
     }
 
-    private func loadRestaurants(forOptional destinationId: UUID?) async {
-        if let destinationId { await loadRestaurants(for: destinationId) }
+    private func loadRestaurants(forOptional destinationId: UUID?, version: String?) async {
+        if let destinationId { await loadRestaurants(for: destinationId, version: version) }
     }
 
-    private func loadRestaurants(for destinationId: UUID) async {
+    private func loadRestaurants(for destinationId: UUID, version: String?) async {
         let showSpinner = restaurantCache[destinationId] == nil && activeDestinationId == destinationId && restaurants.isEmpty
         if showSpinner { isLoading = true }
         defer { if showSpinner { isLoading = false } }
         do {
             let data = try await supabase
                 .from("restaurants")
-                .select("""
-                    id, name, lat, lng, address, phone, website, price_level,
-                    google_place_id, notes, is_favourite, opening_hours,
-                    primary_tag:tags!restaurants_primary_tag_id_fkey(id, kind, name, color, icon),
-                    restaurant_tags(tag:tags(id, kind, name, color, icon))
-                    """)
+                .select(Self.restaurantSelect)
                 .eq("destination_id", value: destinationId.uuidString)
                 .order("name")
                 .execute()
                 .data
             let rows = try JSONDecoder().decode([Restaurant].self, from: data)
-            DiskCache.write(data, to: DiskCache.restaurantsFile(destinationId))
+            DiskCache.write(data, to: DiskCache.restaurantsFile(destinationId), version: version)
             restaurantCache[destinationId] = rows
             // A slow response for a destination we've already left must not overwrite the screen.
             if activeDestinationId == destinationId {
                 restaurants = rows
             }
             errorMessage = nil
-            lastSyncedAt = .now
-            UserDefaults.standard.set(lastSyncedAt, forKey: Self.lastSyncedKey)
-            await loadListings(for: destinationId)
+            markSynced()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Fetches one place and puts it in the list, the memory cache and the saved copy,
+    /// instead of downloading the whole destination after an add or edit.
+    private func reloadRestaurant(_ id: UUID) async {
+        guard let destinationId = activeDestinationId else { return }
+        do {
+            let data = try await supabase
+                .from("restaurants")
+                .select(Self.restaurantSelect)
+                .eq("id", value: id.uuidString)
+                .single()
+                .execute()
+                .data
+            let row = try JSONDecoder().decode(Restaurant.self, from: data)
+            DiskCache.upsertRow(data, in: DiskCache.restaurantsFile(destinationId))
+            var rows = restaurantCache[destinationId] ?? restaurants
+            rows.removeAll { $0.id == id }
+            rows.append(row)
+            rows.sort { $0.name.localizedCompare($1.name) == .orderedAscending }
+            restaurantCache[destinationId] = rows
+            if activeDestinationId == destinationId { restaurants = rows }
+        } catch {
+            // Fall back to the whole list so the screen isn't left out of date.
+            await loadRestaurants()
         }
     }
 
@@ -233,15 +331,17 @@ final class AppStore {
     }
 
     private func updateRestaurant(_ id: UUID, _ change: (inout Restaurant) -> Void) {
-        if let destinationId = activeDestinationId {
-            DiskCache.markStale(DiskCache.restaurantsFile(destinationId))
-        }
         if let i = restaurants.firstIndex(where: { $0.id == id }) {
             change(&restaurants[i])
         }
         for (destinationId, rows) in restaurantCache {
             if let i = rows.firstIndex(where: { $0.id == id }) {
                 change(&restaurantCache[destinationId]![i])
+                // Keep the saved copy in step so a relaunch shows the change at once.
+                let updated = restaurantCache[destinationId]![i]
+                DiskCache.patchRow(id: id, in: DiskCache.restaurantsFile(destinationId)) {
+                    $0["is_favourite"] = updated.isFavourite
+                }
             }
         }
     }
@@ -297,25 +397,38 @@ final class AppStore {
     /// Every Type (global) plus this destination's Tags and Areas, for the add form.
     var tagOptions: [Tag] = []
 
+    /// Shows the saved list straight away and downloads it again only when the
+    /// server's tags have changed since it was saved.
     func loadTagOptions() async {
         guard let destinationId = activeDestinationId else { return }
+        let file = DiskCache.tagsFile(destinationId)
+        if tagOptions.isEmpty, let saved = DiskCache.read([Tag].self, from: file) {
+            tagOptions = saved
+        }
+        let state = await fetchSyncState()
+        if let state, !tagOptions.isEmpty, DiskCache.version(of: file) == state.tags {
+            return
+        }
         do {
-            tagOptions = try await supabase
+            let data = try await supabase
                 .from("tags")
                 .select("id, kind, name, color, icon")
                 .or("destination_id.is.null,destination_id.eq.\(destinationId.uuidString)")
                 .order("name")
                 .execute()
-                .value
+                .data
+            let rows = try JSONDecoder().decode([Tag].self, from: data)
+            if activeDestinationId == destinationId { tagOptions = rows }
+            DiskCache.write(data, to: file, version: state?.tags)
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
     /// Creates a Type, Tag or Area inline (web TagPicker "create"). New Types get the
-    /// next colour in the 9-hue palette and no icon.
+    /// next colour in the 14-hue palette (web lib/colorTokens.ts) and no icon.
     func createTag(kind: TagKind, name: String) async throws -> Tag {
-        let hues = ["pink", "red", "amber", "yellow", "green", "teal", "cyan", "blue", "purple"]
+        let hues = TypeColor.hueOrder
         let typeCount = tagOptions.filter { $0.kind == .type }.count
         let isType = kind == .type
         let tag: Tag = try await supabase
@@ -332,6 +445,10 @@ final class AppStore {
             .execute()
             .value
         tagOptions.append(tag)
+        // The saved list is now behind; the next load downloads it again.
+        if let destinationId = activeDestinationId {
+            DiskCache.setVersion(nil, for: DiskCache.tagsFile(destinationId))
+        }
         return tag
     }
 
@@ -349,8 +466,8 @@ final class AppStore {
         return restaurantCache.values.flatMap { $0 }.first { $0.id == id }
     }
 
-    /// Inserts the restaurant, sets its tags in one transaction (RPC), then refreshes
-    /// the active destination so the new pin appears. Returns the new id.
+    /// Inserts the restaurant, sets its tags in one transaction (RPC), then fetches just
+    /// that place so the new pin appears. Returns the new id.
     func addRestaurant(_ new: NewRestaurant, tagIds: [UUID]) async throws -> UUID {
         let row: IDRow = try await supabase
             .from("restaurants")
@@ -362,49 +479,45 @@ final class AppStore {
         try await supabase
             .rpc("replace_restaurant_tags", params: ReplaceTagsParams(p_restaurant_id: row.id, p_tag_ids: tagIds))
             .execute()
-        await loadRestaurants()
+        await reloadRestaurant(row.id)
         return row.id
     }
 
     // MARK: Last sync
 
     private static let lastSyncedKey = "lastSyncedAt"
-    /// When places last came back from Supabase (kept across launches; a launch that
-    /// uses the fresh disk copy doesn't count).
+    /// When the app last confirmed it matches Supabase, by downloading or by a check
+    /// that found nothing new (kept across launches).
     private(set) var lastSyncedAt: Date? = UserDefaults.standard.object(forKey: AppStore.lastSyncedKey) as? Date
+
+    private func markSynced() {
+        lastSyncedAt = .now
+        UserDefaults.standard.set(lastSyncedAt, forKey: Self.lastSyncedKey)
+    }
 
     // MARK: Google listing changes (0014; see Listing.swift)
 
-    /// Listing columns per place. Empty until the 0014 migration is applied, in which
-    /// case every listing feature quietly stays off.
-    private(set) var listings: [UUID: ListingState] = [:]
-    private(set) var listingsAvailable = false
-
-    private func loadListings(for destinationId: UUID) async {
-        do {
-            let rows: [ListingState] = try await supabase
-                .from("restaurants")
-                .select("id, listing_snapshot, listing_update, listing_checked_at")
-                .eq("destination_id", value: destinationId.uuidString)
-                .execute()
-                .value
-            for row in rows { listings[row.id] = row }
-            listingsAvailable = true
-        } catch {
-            listingsAvailable = false
-        }
-    }
-
     /// A newer Google listing waiting to be reviewed, if any.
     func pendingListing(for id: UUID) -> ListingSnapshot? {
-        listings[id]?.update
+        restaurants.first { $0.id == id }?.listing?.pending
     }
 
     /// Checks the place's Google listing if it hasn't been checked in 30 days.
     func checkListingIfDue(_ r: Restaurant) async {
-        guard listingsAvailable, r.googlePlaceId != nil else { return }
-        if let checked = listings[r.id]?.checkedAt, -checked.timeIntervalSinceNow < ListingState.recheckAfter { return }
+        guard r.googlePlaceId != nil else { return }
+        if let checked = r.listing?.checkedAt, -checked.timeIntervalSinceNow < ListingState.recheckAfter { return }
         _ = try? await checkListing(r)
+    }
+
+    private func fetchListingSnapshot(_ id: UUID) async -> ListingSnapshot? {
+        let rows: [ListingSnapshotRow] = (try? await supabase
+            .from("restaurant_listings")
+            .select("snapshot")
+            .eq("restaurant_id", value: id.uuidString)
+            .limit(1)
+            .execute()
+            .value) ?? []
+        return rows.first?.snapshot
     }
 
     /// Fetches the listing and records whether it changed since it was last accepted
@@ -413,16 +526,18 @@ final class AppStore {
     @discardableResult
     func checkListing(_ r: Restaurant) async throws -> [ListingField] {
         guard let placeId = r.googlePlaceId else { return [] }
-        let next = ListingSnapshot(try await PlacesClient.details(placeId))
-        let state = listings[r.id]
-        let changed = next.changes(from: state?.snapshot ?? ListingSnapshot(r))
+        async let details = PlacesClient.details(placeId)
+        async let saved = fetchListingSnapshot(r.id)
+        let next = ListingSnapshot(try await details)
+        let baseline = await saved
+        let changed = next.changes(from: baseline ?? ListingSnapshot(r))
         // First check with nothing to review: it becomes the baseline.
-        let newBaseline = state?.snapshot == nil && changed.isEmpty
-        let payload = ListingUpdatePayload(snapshot: next, includeSnapshot: newBaseline,
-                                           update: changed.isEmpty ? nil : next, checkedAt: .now)
-        try await supabase.from("restaurants").update(payload).eq("id", value: r.id.uuidString).execute()
-        listings[r.id] = ListingState(id: r.id, snapshot: newBaseline ? next : state?.snapshot,
-                                      update: changed.isEmpty ? nil : next, checkedAt: .now)
+        let newBaseline = baseline == nil && changed.isEmpty
+        let pending = changed.isEmpty ? nil : next
+        let payload = ListingUpsert(restaurantId: r.id, snapshot: next, includeSnapshot: newBaseline,
+                                    pending: pending, checkedAt: .now)
+        try await supabase.from("restaurant_listings").upsert(payload, onConflict: "restaurant_id").execute()
+        setListing(r.id, ListingState(pending: pending, checkedAt: .now))
         return changed
     }
 
@@ -442,12 +557,24 @@ final class AppStore {
     }
 
     /// The person reviewed this listing in the edit form (or added the place from it):
-    /// it becomes the baseline. Failures are ignored (e.g. migration not applied yet).
+    /// it becomes the baseline. Failures are ignored.
     func acknowledgeListing(_ id: UUID, _ listing: ListingSnapshot) async {
-        guard listingsAvailable else { return }
-        let payload = ListingUpdatePayload(snapshot: listing, includeSnapshot: true, update: nil, checkedAt: .now)
-        guard (try? await supabase.from("restaurants").update(payload).eq("id", value: id.uuidString).execute()) != nil else { return }
-        listings[id] = ListingState(id: id, snapshot: listing, update: nil, checkedAt: .now)
+        let payload = ListingUpsert(restaurantId: id, snapshot: listing, includeSnapshot: true,
+                                    pending: nil, checkedAt: .now)
+        guard (try? await supabase.from("restaurant_listings").upsert(payload, onConflict: "restaurant_id").execute()) != nil
+        else { return }
+        setListing(id, ListingState(pending: nil, checkedAt: .now))
+    }
+
+    private func setListing(_ id: UUID, _ state: ListingState) {
+        if let i = restaurants.firstIndex(where: { $0.id == id }) {
+            restaurants[i].listing = state
+        }
+        for (destinationId, rows) in restaurantCache {
+            if let i = rows.firstIndex(where: { $0.id == id }) {
+                restaurantCache[destinationId]![i].listing = state
+            }
+        }
     }
 
     // MARK: Editing places
@@ -463,11 +590,11 @@ final class AppStore {
         try await supabase
             .rpc("replace_restaurant_tags", params: ReplaceTagsParams(p_restaurant_id: id, p_tag_ids: tagIds))
             .execute()
-        await loadRestaurants()
+        await reloadRestaurant(id)
     }
 
     /// Deletes a place. Its photo rows go with it (cascade); the image files are
-    /// removed from storage too, which the web doesn't do yet.
+    /// removed from storage too.
     func deleteRestaurant(_ id: UUID) async throws {
         let photos: [PhotoRow] = (try? await supabase
             .from("restaurant_photos")
@@ -489,7 +616,9 @@ final class AppStore {
         restaurants.removeAll { $0.id == id }
         if let destinationId = activeDestinationId {
             restaurantCache[destinationId]?.removeAll { $0.id == id }
-            DiskCache.markStale(DiskCache.restaurantsFile(destinationId))
+            DiskCache.removeRow(id: id, in: DiskCache.restaurantsFile(destinationId))
         }
     }
 }
+
+nonisolated private struct ListingSnapshotRow: Decodable { let snapshot: ListingSnapshot? }

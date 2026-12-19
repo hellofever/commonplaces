@@ -12,14 +12,13 @@ enum DiskCache {
         return url
     }()
 
-    /// Refreshes newer than this are skipped at launch / on returning to the app.
-    static let freshFor: TimeInterval = 5 * 60
-
     static func url(_ name: String) -> URL { folder.appending(path: name) }
 
-    static func write(_ data: Data, to name: String) {
+    /// Writes a response and remembers which server version (a `sync_state` hash) it
+    /// matches, so the next check can tell whether it's still current.
+    static func write(_ data: Data, to name: String, version: String?) {
         try? data.write(to: url(name), options: .atomic)
-        UserDefaults.standard.set(Date.now, forKey: "fetchedAt.\(name)")
+        setVersion(version, for: name)
     }
 
     static func read<T: Decodable>(_ type: T.Type, from name: String) -> T? {
@@ -27,25 +26,65 @@ enum DiskCache {
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
-    static func isFresh(_ name: String) -> Bool {
-        guard let date = UserDefaults.standard.object(forKey: "fetchedAt.\(name)") as? Date else { return false }
-        return -date.timeIntervalSinceNow < freshFor
+    static func version(of name: String) -> String? {
+        UserDefaults.standard.string(forKey: "version.\(name)")
     }
 
-    /// After a local edit the file is behind the server; make the next launch refetch.
-    static func markStale(_ name: String) {
-        UserDefaults.standard.removeObject(forKey: "fetchedAt.\(name)")
+    static func setVersion(_ version: String?, for name: String) {
+        UserDefaults.standard.set(version, forKey: "version.\(name)")
+    }
+
+    /// Replaces (or appends) one row in a saved array response, matched by "id", so a
+    /// local add or edit survives a relaunch without downloading the whole list. The
+    /// saved version is left as it was: the next check still picks up anything else
+    /// that changed on the server.
+    static func upsertRow(_ row: Data, in name: String) {
+        guard let rowObject = try? JSONSerialization.jsonObject(with: row) as? [String: Any],
+              let id = rowObject["id"] as? String else { return }
+        var rows = (try? Data(contentsOf: url(name)))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
+        if let i = rows.firstIndex(where: { ($0["id"] as? String)?.lowercased() == id.lowercased() }) {
+            rows[i] = rowObject
+        } else {
+            rows.append(rowObject)
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: rows) {
+            try? data.write(to: url(name), options: .atomic)
+        }
+    }
+
+    /// Changes fields of one saved row in place (e.g. is_favourite).
+    static func patchRow(id: UUID, in name: String, _ change: (inout [String: Any]) -> Void) {
+        guard var rows = (try? Data(contentsOf: url(name)))
+            .flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }),
+              let i = rows.firstIndex(where: { ($0["id"] as? String)?.lowercased() == id.uuidString.lowercased() })
+        else { return }
+        change(&rows[i])
+        if let data = try? JSONSerialization.data(withJSONObject: rows) {
+            try? data.write(to: url(name), options: .atomic)
+        }
+    }
+
+    static func removeRow(id: UUID, in name: String) {
+        guard var rows = (try? Data(contentsOf: url(name)))
+            .flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }) else { return }
+        rows.removeAll { ($0["id"] as? String)?.lowercased() == id.uuidString.lowercased() }
+        if let data = try? JSONSerialization.data(withJSONObject: rows) {
+            try? data.write(to: url(name), options: .atomic)
+        }
     }
 
     static func clearAll() {
         try? FileManager.default.removeItem(at: folder)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("fetchedAt.") {
+        for key in UserDefaults.standard.dictionaryRepresentation().keys
+        where key.hasPrefix("version.") || key.hasPrefix("fetchedAt.") {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
 
     static func restaurantsFile(_ destinationId: UUID) -> String { "restaurants-\(destinationId.uuidString).json" }
+    static func tagsFile(_ destinationId: UUID) -> String { "tags-\(destinationId.uuidString).json" }
     static let destinationsFile = "destinations.json"
     static let settingsFile = "settings.json"
 }

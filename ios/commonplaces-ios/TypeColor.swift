@@ -1,6 +1,6 @@
 import UIKit
 
-// Mirrors lib/colorTokens.ts. tags.color stores one of these 9 hue keys (DB CHECK).
+// Mirrors lib/colorTokens.ts. tags.color stores one of these 14 hue keys (DB CHECK, 0015).
 // Pins use the 500 shade; Type pills use 700 in light mode, 300 in dark.
 enum TypeColor {
     struct Shades { let s300: UInt32; let s500: UInt32; let s700: UInt32 }
@@ -15,7 +15,16 @@ enum TypeColor {
         "cyan":   Shades(s300: 0x6dcdca, s500: 0x2d928f, s700: 0x1a6260),
         "blue":   Shades(s300: 0x34b6f7, s500: 0x006fa6, s700: 0x00486c),
         "purple": Shades(s300: 0x988fc4, s500: 0x5b4d9a, s700: 0x3a3067),
+        "lime":    Shades(s300: 0xc7e076, s500: 0xa8c93f, s700: 0x7a9426),
+        "indigo":  Shades(s300: 0x9ea6e3, s500: 0x5560d1, s700: 0x373f98),
+        "magenta": Shades(s300: 0xe98bdc, s500: 0xd62ec0, s700: 0x961986),
+        "brown":   Shades(s300: 0xd9a876, s500: 0xb97340, s700: 0x7d4a24),
+        "slate":   Shades(s300: 0xaab7c6, s500: 0x6c7f92, s700: 0x46535f),
     ]
+
+    /// Order new Types are given colours in, same as the web's TYPE_HUES.
+    static let hueOrder = ["pink", "red", "amber", "yellow", "green", "teal", "cyan", "blue", "purple",
+                           "lime", "indigo", "magenta", "brown", "slate"]
 
     static let fallbackPin = UIColor(hex: 0x5c6355)
     static let logoRed = UIColor(hex: 0xff2139)

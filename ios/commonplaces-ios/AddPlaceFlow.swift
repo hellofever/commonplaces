@@ -239,7 +239,7 @@ struct PlaceForm: View {
 
     var body: some View {
         Form {
-            if let editingId, let placeId = draft.googlePlaceId, store.listingsAvailable {
+            if let editingId, let placeId = draft.googlePlaceId {
                 ListingUpdateSection(placeId: placeId, pending: store.pendingListing(for: editingId),
                                      draft: $draft, reviewed: $reviewedListing)
             }

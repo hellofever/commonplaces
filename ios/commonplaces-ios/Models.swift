@@ -37,6 +37,9 @@ nonisolated struct Restaurant: Decodable, Identifiable {
     let openingHours: [OpeningPeriod]?
     let primaryTag: Tag?
     let allTags: [Tag]
+    /// Google listing tracking (restaurant_listings, 0014): a pending update and when
+    /// it was last checked. Nil when the place has never been checked.
+    var listing: ListingState?
 
     var types: [Tag] { allTags.filter { $0.kind == .type } }
     var tags: [Tag] { allTags.filter { $0.kind == .tags } }
@@ -53,6 +56,7 @@ nonisolated struct Restaurant: Decodable, Identifiable {
         case openingHours = "opening_hours"
         case primaryTag = "primary_tag"
         case restaurantTags = "restaurant_tags"
+        case listing
     }
 
     init(from decoder: Decoder) throws {
@@ -73,6 +77,10 @@ nonisolated struct Restaurant: Decodable, Identifiable {
         openingHours = (try? c.decodeIfPresent([OpeningPeriod].self, forKey: .openingHours)) ?? nil
         // The join comes back as [{ tag: {...} }]; flatten it to [Tag].
         allTags = (try c.decodeIfPresent([TagLink].self, forKey: .restaurantTags) ?? []).map(\.tag)
+        // One-to-one embed: PostgREST returns an object (or null). Accept a one-item
+        // array too, and never let a bad listing hide the place.
+        listing = (try? c.decodeIfPresent(ListingState.self, forKey: .listing))
+            ?? (try? c.decodeIfPresent([ListingState].self, forKey: .listing))?.first
     }
 }
 
