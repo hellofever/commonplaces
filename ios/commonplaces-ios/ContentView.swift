@@ -44,6 +44,8 @@ struct MapScreen: View {
     @State private var showNav = false
     @State private var showAdd = false
     @State private var editingID: UUID?
+    /// A tapped stack of overlapping pins, listed in the shared sheet.
+    @State private var stackIDs: [UUID]?
     @State private var sheetHeight: CGFloat = 0
     /// Leaves room under the bottom buttons for the Apple Maps logo and Legal link.
     static let controlsBottomPadding: CGFloat = 36
@@ -64,6 +66,20 @@ struct MapScreen: View {
         store.restaurants.first { $0.id == selectedID }
     }
 
+    private var stackedRestaurants: [Restaurant] {
+        (stackIDs ?? []).compactMap { id in store.restaurants.first { $0.id == id } }
+    }
+
+    private var stackDetent: PresentationDetent { .height(StackSheet.height(rows: stackedRestaurants.count)) }
+
+    /// How much of the bottom of the map the sheet covers (the card or the stack list),
+    /// so the map buttons ride above it.
+    private var bottomCover: CGFloat {
+        if selectedID != nil { return cardHeight }
+        if stackIDs != nil { return StackSheet.height(rows: stackedRestaurants.count) }
+        return 0
+    }
+
     // Split in two so the compiler doesn't time out type-checking one huge chain.
     private var mapWithControls: some View {
         RestaurantMapView(
@@ -71,17 +87,22 @@ struct MapScreen: View {
             destination: store.activeDestination,
             clusteringEnabled: store.clusteringEnabled,
             selectedID: selectedID,
-            bottomInset: selectedID == nil ? 0 : cardHeight,
+            bottomInset: bottomCover,
             cardHeight: cardHeight,
             focusRequest: focusRequest,
             command: command,
             showsUserLocation: showsUser,
             style: mapStyle,
+            // Other pins turn into dots while the selected place is centred; moving the
+            // map (isCentered off) brings them back.
+            focusMode: selectedID != nil && isCentered,
             onSelect: { id in
                 if id != selectedID { detent = compactDetent }
+                if id != nil { stackIDs = nil }
                 selectedID = id
                 isCentered = id != nil
             },
+            onStackTap: { ids in openStack(ids) },
             onUserMove: {
                 isCentered = false
                 locateMode = .free
@@ -122,15 +143,15 @@ struct MapScreen: View {
             .padding(.horizontal, 16)
             .padding(.bottom, Self.controlsBottomPadding)
             // Ride above the place card when it's open.
-            .padding(.bottom, selectedID == nil ? 0 : cardHeight)
-            .animation(.smooth(duration: 0.25), value: selectedID == nil)
+            .padding(.bottom, bottomCover)
+            .animation(.smooth(duration: 0.25), value: bottomCover == 0)
         }
         .overlay(alignment: .bottomLeading) {
             FiltersButton(isActive: filters.isActive) { openFilters() }
                 .padding(.horizontal, 16)
                 .padding(.bottom, Self.controlsBottomPadding)
-                .padding(.bottom, selectedID == nil ? 0 : cardHeight)
-                .animation(.smooth(duration: 0.25), value: selectedID == nil)
+                .padding(.bottom, bottomCover)
+                .animation(.smooth(duration: 0.25), value: bottomCover == 0)
         }
         .sheet(isPresented: $showFilters) {
             FiltersSheet(
@@ -192,13 +213,14 @@ struct MapScreen: View {
         .onChange(of: store.activeDestinationId) {
             mapRendered = false
             selectedID = nil
+            stackIDs = nil
             filters = MapFilters()
             locateMode = .free
             message = nil
         }
         .sheet(isPresented: Binding(
-            get: { selected != nil || showSearch || showAdd || editingID != nil },
-            set: { if !$0 { selectedID = nil; showSearch = false; showAdd = false; editingID = nil } }
+            get: { selected != nil || showSearch || showAdd || editingID != nil || stackIDs != nil },
+            set: { if !$0 { selectedID = nil; showSearch = false; showAdd = false; editingID = nil; stackIDs = nil } }
         )) {
             if let editingID, let restaurant = store.restaurants.first(where: { $0.id == editingID }) {
                 // Edit uses the Add place form in the same sheet, plus Delete.
@@ -258,6 +280,22 @@ struct MapScreen: View {
                     onClose: { showSearch = false }
                 )
                 .presentationDetents([compactDetent, .large], selection: $detent)
+                .presentationDragIndicator(.visible)
+            } else if stackIDs != nil {
+                StackSheet(
+                    restaurants: stackedRestaurants,
+                    onPick: { restaurant in
+                        // Same sheet: shrink from the list to the picked place's card,
+                        // centred with the other pins as dots.
+                        stackIDs = nil
+                        detent = compactDetent
+                        selectedID = restaurant.id
+                        isCentered = true
+                    },
+                    onClose: { stackIDs = nil }
+                )
+                .presentationDetents([stackDetent, .large], selection: $detent)
+                .presentationBackgroundInteraction(.enabled(upThrough: stackDetent))
                 .presentationDragIndicator(.visible)
             } else if let restaurant = selected {
                 ScrollView {
@@ -319,6 +357,7 @@ struct MapScreen: View {
     private func openSearch() {
         detent = .large
         selectedID = nil
+        stackIDs = nil
         showSearch = true
     }
 
@@ -326,13 +365,15 @@ struct MapScreen: View {
     private func openAdd() {
         detent = .large
         selectedID = nil
+        stackIDs = nil
         showSearch = false
         showAdd = true
     }
 
     private func openSheet(_ present: @escaping () -> Void) {
-        guard selectedID != nil || showSearch || showAdd || editingID != nil else { present(); return }
+        guard selectedID != nil || showSearch || showAdd || editingID != nil || stackIDs != nil else { present(); return }
         editingID = nil
+        stackIDs = nil
         selectedID = nil
         showSearch = false
         showAdd = false
@@ -387,6 +428,15 @@ struct MapScreen: View {
             locateMode = .centred
             refineLocate(from: here, pin: pin)
         }
+    }
+
+    // A stack of overlapping pins opens as a list in the shared sheet (web MapStackCard);
+    // a place's card, if open, turns into it.
+    private func openStack(_ ids: [UUID]) {
+        selectedID = nil
+        showSearch = false
+        stackIDs = ids
+        detent = .height(StackSheet.height(rows: ids.count))
     }
 
     // Same sheet: the place turns into the edit form.

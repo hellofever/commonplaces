@@ -2,7 +2,8 @@ import MapKit
 import UIKit
 
 // The web's map pin: a 32pt circle in the primary Type's colour, 2pt white ring,
-// white bold Phosphor icon. Selected pins grow 10% and get a pulsing halo.
+// white bold Phosphor icon. Selected pins grow 1.5×; in focus mode
+// the other pins shrink to small dots.
 final class RestaurantPinView: MKAnnotationView {
     static let reuseID = "restaurantPin"
     private static let size: CGFloat = 32
@@ -98,14 +99,39 @@ final class RestaurantPinView: MKAnnotationView {
 
     override func setSelected(_ selected: Bool, animated: Bool) {
         super.setSelected(selected, animated: animated)
-        // Apple Maps style: the circle grows (cubic ease-in-out, 0.25s) and the name
-        // moves underneath it. Only the circle scales, so the text stays crisp.
-        let scale = selected ? Self.selectedScale : 1
+        // A selected pin is never a focus-mode dot.
+        if selected { isDot = false }
+        applyAppearance(animated: animated)
+    }
+
+    /// Focus mode (a place selected and centred): every other pin shrinks to a small
+    /// dot in its Type colour, with no icon and no name. Still tappable (48pt).
+    private(set) var isDot = false
+    static let dotSize: CGFloat = 12
+
+    func setDot(_ dot: Bool, animated: Bool) {
+        guard dot != isDot else { return }
+        isDot = dot
+        if dot { setLabelVisible(false) }
+        applyAppearance(animated: animated)
+    }
+
+    // Apple Maps style: the circle grows when selected (cubic ease-in-out, 0.25s) and
+    // the name moves underneath it; in focus mode it shrinks to a dot instead. Only the
+    // circle scales, so the text stays crisp. Reduce Motion: a crossfade, no scaling.
+    private func applyAppearance(animated: Bool) {
+        let scale = isDot ? Self.dotSize / Self.size : (isSelected ? Self.selectedScale : 1)
         let changes = {
             self.circle.transform = CGAffineTransform(scaleX: scale, y: scale)
+            self.iconView.alpha = self.isDot ? 0 : 1
             self.placeLabel()
         }
         guard animated else { return changes() }
+        if UIAccessibility.isReduceMotionEnabled {
+            UIView.transition(with: self, duration: 0.2, options: [.transitionCrossDissolve, .allowUserInteraction],
+                              animations: changes)
+            return
+        }
         let animator = UIViewPropertyAnimator(
             duration: 0.25,
             controlPoint1: CGPoint(x: 0.65, y: 0),
@@ -116,8 +142,8 @@ final class RestaurantPinView: MKAnnotationView {
         animator.startAnimation()
     }
 
-    // 48pt-tall hit area centred on the 32pt circle, widened to cover the name when
-    // it shows, so opened stacks are a column of touching 48pt rows.
+    // 48pt-tall hit area centred on the 32pt circle (dots too), widened to cover the
+    // name when it shows.
     static let hitSize: CGFloat = 48
     static let selectedScale: CGFloat = 1.5
     static let labelMaxWidth: CGFloat = 110
@@ -174,13 +200,8 @@ final class RestaurantPinView: MKAnnotationView {
         didSet { if labelOnLeft != oldValue { placeLabel() } }
     }
 
-    /// In an opened stack's list: names stay beside the pin even when selected.
-    var inList = false {
-        didSet { if inList != oldValue { placeLabel() } }
-    }
-
-    /// Selected (outside a list): name centred under the enlarged pin.
-    var labelBelow: Bool { isSelected && !inList }
+    /// Selected: name centred under the enlarged pin.
+    var labelBelow: Bool { isSelected }
 
     /// Where the name sits now, in this view's coordinates.
     var currentLabelFrame: CGRect { labelFrame(onLeft: labelOnLeft) }
@@ -221,7 +242,8 @@ final class RestaurantPinView: MKAnnotationView {
         super.prepareForReuse()
         labelShown = false
         labelOnLeft = false
-        inList = false
+        isDot = false
+        iconView.alpha = 1
         circle.transform = .identity
         nameLabel.layer.removeAllAnimations()
         nameLabel.alpha = 0
