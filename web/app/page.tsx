@@ -2,10 +2,14 @@
 
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
+import dynamic from "next/dynamic";
 import { MapView } from "@/components/MapView";
-import { ListView } from "@/components/ListView";
-import { SheetView } from "@/components/SheetView";
 import { isViewName, type ViewName } from "@/lib/view";
+
+// List and Sheet are only mounted on first visit (see below), so their code is split
+// out too: opening the app on the map doesn't download or parse them up front.
+const ListView = dynamic(() => import("@/components/ListView").then((m) => m.ListView));
+const SheetView = dynamic(() => import("@/components/SheetView").then((m) => m.SheetView));
 
 // Map/List/Sheet used to be three separate routes, so switching between them unmounted
 // and remounted the whole page -- losing scroll position, map camera, Sheet selection,

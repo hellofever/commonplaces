@@ -38,8 +38,8 @@ const LABEL_GAP = 4;
 // Focus mode (a place selected and centred): every other pin shrinks to a dot this size,
 // sitting on its anchor like the pin did.
 export const DOT = 12;
-// The selected pin is drawn at 1.5x, growing up from its anchor.
-export const SELECTED_SCALE = 1.5;
+// The selected pin is drawn at 2.25x (72px, same as iOS), growing up from its anchor.
+export const SELECTED_SCALE = 2.25;
 export const LABEL_MAX_WIDTH = 110;
 
 type Box = { left: number; top: number; right: number; bottom: number };

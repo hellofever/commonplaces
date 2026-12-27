@@ -6,6 +6,7 @@ import { X } from "@phosphor-icons/react";
 import { RestaurantCardContent } from "./RestaurantCardContent";
 import { PHOSPHOR_ICON_MAP, tagIcon, tagMapColor } from "@/lib/tags";
 import { animateFocusOnRestaurant } from "./MapView";
+import { getOpenStatus } from "@/lib/hours";
 import type { Restaurant } from "@/lib/types";
 
 // Experimental alternative to the drawer's restaurant panel -- floats over the map
@@ -106,18 +107,21 @@ export function MapBottomCard({
   );
 }
 
-// Places in a stack that still overlap after zooming in, as 48px rows. Picking one
-// selects it (the normal map card then takes over).
+// Places in a tapped stack, one row each with name, Type, address and open status (as
+// on iOS). Picking one selects it (the normal map card then takes over).
 export function MapStackCard({
   restaurants,
   onPick,
   onClose,
   variant = "floating",
+  overlayRef,
 }: {
   restaurants: Restaurant[];
   onPick: (restaurant: Restaurant) => void;
   onClose: () => void;
   variant?: "floating" | "sheet";
+  // Measured by MapView to centre the stack in the map space above this card.
+  overlayRef?: RefObject<HTMLDivElement | null>;
 }) {
   const list = (
     <>
@@ -134,11 +138,12 @@ export function MapStackCard({
       <ul className="max-h-[40dvh] overflow-y-auto">
         {restaurants.map((r) => {
           const Icon = PHOSPHOR_ICON_MAP[tagIcon(r.primaryTag)];
+          const openStatus = getOpenStatus(r.opening_hours);
           return (
             <li key={r.id}>
               <button
                 onClick={() => onPick(r)}
-                className="flex h-12 w-full items-center gap-3 rounded-lg px-1 text-left hover:bg-black/5 dark:hover:bg-white/10"
+                className="flex min-h-12 w-full items-center gap-3 rounded-lg px-1 py-2 text-left hover:bg-black/5 dark:hover:bg-white/10"
               >
                 <span
                   className="flex h-7 w-7 flex-none items-center justify-center rounded-full border-2 border-white shadow"
@@ -146,10 +151,18 @@ export function MapStackCard({
                 >
                   <Icon size={14} weight="bold" color="#ffffff" />
                 </span>
-                <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
-                {r.primaryTag && (
-                  <span className="flex-none text-sm text-black/50 dark:text-white/50">{r.primaryTag.name}</span>
-                )}
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-baseline gap-2">
+                    <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
+                    {r.primaryTag && (
+                      <span className="flex-none text-sm text-black/50 dark:text-white/50">{r.primaryTag.name}</span>
+                    )}
+                  </span>
+                  {r.address && (
+                    <span className="block truncate text-sm text-black/60 dark:text-white/60">{r.address}</span>
+                  )}
+                  <span className={`block text-sm font-medium ${openStatus.textClass}`}>{openStatus.label}</span>
+                </span>
               </button>
             </li>
           );
@@ -159,13 +172,16 @@ export function MapStackCard({
   );
   if (variant === "sheet") {
     return (
-      <div className="w-full animate-in slide-in-from-bottom-10 fade-in duration-200">
+      <div ref={overlayRef} className="w-full animate-in slide-in-from-bottom-10 fade-in duration-200">
         <div className="rounded-t-2xl bg-white px-5 pb-6 pt-4 shadow-xl dark:bg-zinc-900">{list}</div>
       </div>
     );
   }
   return (
-    <div className="absolute inset-x-4 bottom-4 z-10 mx-auto w-auto max-w-[520px] rounded-xl bg-white px-5 pb-5 pt-4 shadow-xl dark:bg-zinc-900">
+    <div
+      ref={overlayRef}
+      className="absolute inset-x-4 bottom-4 z-10 mx-auto w-auto max-w-[520px] rounded-xl bg-white px-5 pb-5 pt-4 shadow-xl dark:bg-zinc-900"
+    >
       {list}
     </div>
   );

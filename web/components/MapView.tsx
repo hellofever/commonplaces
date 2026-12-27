@@ -38,8 +38,6 @@ export const LABEL_ZOOM = 15;
 // supercluster clusters at zooms up to its maxZoom; stopping one short of LABEL_ZOOM
 // hands over to stacks there.
 const CLUSTER_ALGORITHM_MAX_ZOOM = LABEL_ZOOM - 1;
-// Stack taps zoom in 2 levels; past this they open the list straight away.
-const STACK_LIST_ZOOM = 19;
 // Fixed recenter zoom on a destination switch -- a bit wider than a single-restaurant
 // focus so a whole city reads reasonably, though a country-sized destination (e.g.
 // "Mexico") will still look too zoomed-in at this level. Getting that right needs
@@ -89,6 +87,30 @@ function PanToSelectedRestaurant({
     animateFocusOnRestaurant(map, restaurant, overlayEl);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [map, restaurant?.id]);
+  return null;
+}
+
+// Centres a tapped stack in the space above its list card, the same move as selecting
+// a place (zooms to FOCUS_ZOOM if further out, never zooms out). Keyed on the stack's
+// ids so a background refresh doesn't re-pan.
+function PanToStack({
+  stack,
+  desktopCardRef,
+  mobileCardRef,
+}: {
+  stack: { ids: string[]; position: google.maps.LatLngLiteral } | null;
+  desktopCardRef: RefObject<HTMLDivElement | null>;
+  mobileCardRef: RefObject<HTMLDivElement | null>;
+}) {
+  const map = useMap();
+  const key = stack?.ids.join(",") ?? null;
+  useEffect(() => {
+    if (!map || !stack) return;
+    const desktopRect = desktopCardRef.current?.getBoundingClientRect();
+    const overlayEl = desktopRect && desktopRect.height > 0 ? desktopCardRef.current : mobileCardRef.current;
+    animateFocusOnRestaurant(map, stack.position, overlayEl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, key]);
   return null;
 }
 
@@ -275,12 +297,13 @@ function isGeoTagged(r: Restaurant): r is GeoRestaurant {
 // on MapView passing a stable `onSelect` (useCallback) and restaurant objects that are
 // only ever replaced, not mutated in place (already true -- see AppShell's cache
 // patchers), so the default shallow prop comparison is safe here.
-// The selected name's spot around the 1.5x pin (48px, growing up from the 32px box's
-// bottom edge): below, or level with its middle on the right or left (see layoutPins).
+// The selected name's spot around the 2.25x pin (72px, growing up from the 32px box's
+// bottom edge, so its middle is 4px above the box): below, or level with its middle on
+// the right or left (see layoutPins, SELECTED_SCALE).
 const SELECTED_LABEL_CLASS: Record<SelectedLabelSide, string> = {
   below: "left-1/2 top-full mt-1 -translate-x-1/2 text-center",
-  right: "left-full top-2 ml-3 -translate-y-1/2 text-left",
-  left: "right-full top-2 mr-3 -translate-y-1/2 text-right",
+  right: "left-full -top-1 ml-6 -translate-y-1/2 text-left",
+  left: "right-full -top-1 mr-6 -translate-y-1/2 text-right",
 };
 
 const RestaurantMarker = memo(function RestaurantMarker({
@@ -337,13 +360,16 @@ const RestaurantMarker = memo(function RestaurantMarker({
           stacked ? "pointer-events-none invisible opacity-0" : ""
         }`}
       >
-        {/* 48px tap area around the 32px pin. */}
-        <span aria-hidden className="absolute -inset-2 rounded-full" />
+        {/* Tap area: 48px around the 32px pin, or the whole 72px circle when selected. */}
+        <span
+          aria-hidden
+          className={`absolute rounded-full ${isSelected ? "-inset-x-5 -top-10 bottom-0" : "-inset-2"}`}
+        />
         {/* Focus mode scales the pin down to a 12px dot (32 x 0.375) from its anchor;
             the 2px white border becomes the dot's thin ring. */}
         <div
           className={`flex h-8 w-8 origin-bottom items-center justify-center rounded-full border-2 border-white shadow transition-transform duration-[250ms] ease-in-out motion-reduce:transition-none ${
-            isSelected ? "scale-150" : dot ? "scale-[0.375]" : ""
+            isSelected ? "scale-[2.25]" : dot ? "scale-[0.375]" : ""
           }`}
           style={{ background: color }}
         >
@@ -377,8 +403,8 @@ const RestaurantMarker = memo(function RestaurantMarker({
   );
 });
 
-// Overlapping pins at zoom 15+: the first place's pin with a count. Tapping zooms in 2
-// levels around it; if they still overlap there, the list opens in the map card.
+// Overlapping pins at zoom 15+: the first place's pin with a count. Tapping lists the
+// places in the map card and centres the stack above it (same as iOS).
 function StackMarker({
   position,
   restaurants,
@@ -751,8 +777,8 @@ function ClusteredMarkers({
   // A place is selected and centred: every other pin is a dot (see RestaurantMarker).
   focus: boolean;
   onSelect: (restaurant: Restaurant) => void;
-  // A stack that still overlaps after zooming in: show its places as a list.
-  onOpenStack: (ids: string[]) => void;
+  // A tapped stack: list its places (MapView also centres it above the list).
+  onOpenStack: (ids: string[], position: google.maps.LatLngLiteral) => void;
   // Settings > Map > "Marker clustering" (see lib/preferences.ts), device-local. MapView
   // remounts this whole component (via a `key` swap) whenever this flips, so there's
   // never a stale clusterer holding markers hidden after switching to "off" -- simpler
@@ -878,32 +904,18 @@ function ClusteredMarkers({
   useEffect(() => {
     latest.current = { restaurants, selectedId, focus };
   });
-  // A stack that was just tapped: if it still overlaps once the zoom lands, list it.
-  const pendingStack = useRef<{ ids: string[]; zoom: number } | null>(null);
-  const onOpenStackRef = useRef(onOpenStack);
-  useEffect(() => {
-    onOpenStackRef.current = onOpenStack;
-  });
 
   const relayout = useCallback(() => {
     if (!map) return;
     const zoom = map.getZoom() ?? 0;
     if (zoom < LABEL_ZOOM - 0.01) {
       setLayout((prev) => (prev === EMPTY_LAYOUT ? prev : EMPTY_LAYOUT));
-      pendingStack.current = null;
       return;
     }
     const points = pinPoints(map, latest.current.restaurants, latest.current.selectedId);
     if (!points) return;
     const next = layoutPins(points, measureLabel, latest.current.focus);
     setLayout(next);
-    // Only once the zoom has landed ("idle" can also fire between animation frames).
-    const pending = pendingStack.current;
-    if (pending && zoom >= pending.zoom - 0.01) {
-      pendingStack.current = null;
-      const still = next.stacks.find((st) => pending.ids.every((id) => st.ids.includes(id)));
-      if (still) onOpenStackRef.current(still.ids);
-    }
   }, [map]);
 
   useEffect(() => {
@@ -920,17 +932,6 @@ function ClusteredMarkers({
   }, [restaurants, selectedId, focus, relayout]);
 
   const byId = useMemo(() => new globalThis.Map(restaurants.map((r) => [r.id, r])), [restaurants]);
-
-  function handleStackTap(ids: string[], position: google.maps.LatLngLiteral) {
-    if (!map) return;
-    const zoom = map.getZoom() ?? LABEL_ZOOM;
-    if (zoom >= STACK_LIST_ZOOM) {
-      onOpenStack(ids);
-      return;
-    }
-    pendingStack.current = { ids, zoom: zoom + 2 };
-    animateZoomAround(map, position, zoom + 2, visibleMapPadding(map, null), relayout);
-  }
 
   return (
     <>
@@ -959,7 +960,7 @@ function ClusteredMarkers({
             key={stack.ids.join(",")}
             position={position}
             restaurants={members}
-            onTap={() => handleStackTap(stack.ids, position)}
+            onTap={() => onOpenStack(stack.ids, position)}
           />
         );
       })}
@@ -1679,14 +1680,17 @@ export function MapView({
   const selectedGeo = selectedRestaurant && isGeoTagged(selectedRestaurant) ? selectedRestaurant : null;
   const pinFocus = pinFocusOn && selectedGeo != null;
   // Places in a tapped stack that still overlap: listed in the map card.
-  const [stackIds, setStackIds] = useState<string[] | null>(null);
+  const [openStack, setOpenStack] = useState<{ ids: string[]; position: google.maps.LatLngLiteral } | null>(null);
+  const stackIds = openStack?.ids ?? null;
   const stackRestaurants = useMemo(
     () => (stackIds ? restaurants.filter((r) => stackIds.includes(r.id)) : []),
     [restaurants, stackIds]
   );
-  const handleOpenStack = useCallback((ids: string[]) => {
+  const desktopStackRef = useRef<HTMLDivElement | null>(null);
+  const mobileStackRef = useRef<HTMLDivElement | null>(null);
+  const handleOpenStack = useCallback((ids: string[], position: google.maps.LatLngLiteral) => {
     setSelectedId(null);
-    setStackIds(ids);
+    setOpenStack({ ids, position });
   }, []);
 
   // Guards against a stale-pin flash right after switching destinations: `restaurants`
@@ -1720,7 +1724,7 @@ export function MapView({
   const handleSelectMarker = useCallback((restaurant: Restaurant) => {
     setSelectedId(restaurant.id);
     setPinFocusOn(true);
-    setStackIds(null);
+    setOpenStack(null);
     setLocateMode("free");
   }, []);
 
@@ -1775,7 +1779,7 @@ export function MapView({
           cameraControl={false}
           onClick={() => {
             setSelectedId(null);
-            setStackIds(null);
+            setOpenStack(null);
           }}
         >
           <RestoreCameraOnShow active={isActive} />
@@ -1794,6 +1798,11 @@ export function MapView({
             restaurant={selectedRestaurant}
             desktopCardRef={desktopCardRef}
             mobileCardRef={mobileCardRef}
+          />
+          <PanToStack
+            stack={selectedRestaurant ? null : openStack}
+            desktopCardRef={desktopStackRef}
+            mobileCardRef={mobileStackRef}
           />
           <ClusteredMarkers
             // Forces a clean remount on toggle (see ClusteredMarkers' `enabled` prop
@@ -1864,7 +1873,8 @@ export function MapView({
             <MapStackCard
               restaurants={stackRestaurants}
               onPick={handleSelectMarker}
-              onClose={() => setStackIds(null)}
+              onClose={() => setOpenStack(null)}
+              overlayRef={desktopStackRef}
             />
           )}
         </div>
@@ -1919,8 +1929,9 @@ export function MapView({
             <MapStackCard
               restaurants={stackRestaurants}
               onPick={handleSelectMarker}
-              onClose={() => setStackIds(null)}
+              onClose={() => setOpenStack(null)}
               variant="sheet"
+              overlayRef={mobileStackRef}
             />
           )}
         </div>

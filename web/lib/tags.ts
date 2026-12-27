@@ -1,17 +1,65 @@
-import type { ComponentType } from "react";
-import * as PhosphorIcons from "@phosphor-icons/react";
+import {
+  ForkKnife,
+  Coffee,
+  Bread,
+  IceCream,
+  BowlFood,
+  Hamburger,
+  Pizza,
+  CookingPot,
+  Wine,
+  Cookie,
+  Fish,
+  BeerStein,
+  Cake,
+  ChefHat,
+  Cheese,
+  Carrot,
+  Avocado,
+  Martini,
+  Popcorn,
+  BowlSteam,
+  Storefront,
+  ShoppingBag,
+  ShoppingCart,
+  CurrencyDollar,
+  Coins,
+  type Icon,
+} from "@phosphor-icons/react";
 import { supabase } from "./supabase";
 import { isTypeHue, mapColorVar, tagColorVar, TYPE_HUES, type TypeHue } from "./colorTokens";
 
-// Loose lookup-by-name so a tag's icon (see TAG_ICONS below) resolves to its component
-// without an import per icon -- PhosphorIcons is typed loosely here because its module
-// namespace mixes icon components with other exports (e.g. IconContext) that don't
-// share the icon component's props shape. Shared by MapView (pin icon), TagPicker (the
-// create-icon swatches), and TagPills (tag pill icon) so there's one lookup, not three.
-export const PHOSPHOR_ICON_MAP = PhosphorIcons as unknown as Record<
-  string,
-  ComponentType<{ size?: number; weight?: string; color?: string; className?: string }>
->;
+// Name -> component for every icon in TAG_ICONS (below). Shared by MapView (pin icon),
+// TagPicker (the create-icon swatches) and TagPills (tag pill icon) so there's one
+// lookup, not three. Named imports on purpose: a `* as` import of the whole Phosphor
+// package put all ~1,500 icons (5.6 MB of script) into the page.
+export const PHOSPHOR_ICON_MAP: Record<string, Icon> = {
+  ForkKnife,
+  Coffee,
+  Bread,
+  IceCream,
+  BowlFood,
+  Hamburger,
+  Pizza,
+  CookingPot,
+  Wine,
+  Cookie,
+  Fish,
+  BeerStein,
+  Cake,
+  ChefHat,
+  Cheese,
+  Carrot,
+  Avocado,
+  Martini,
+  Popcorn,
+  BowlSteam,
+  Storefront,
+  ShoppingBag,
+  ShoppingCart,
+  CurrencyDollar,
+  Coins,
+};
 
 export type TagKind = "type" | "tags" | "area";
 
