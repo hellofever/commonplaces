@@ -24,4 +24,15 @@ describe("layoutPins", () => {
     expect(layout.stacked.has("c")).toBe(false);
     expect(layout.labels.c).toBeUndefined();
   });
+
+  it("focus mode: no stacks or names, selected name moves off a dot below it", () => {
+    const clear = layoutPins([pin("s", 100, 100, true), pin("a", 300, 300), pin("b", 304, 302)], measure, true);
+    expect(clear.stacks).toHaveLength(0);
+    expect(clear.labels).toEqual({});
+    expect(clear.selectedLabel).toBe("below");
+    const blocked = layoutPins([pin("s", 100, 100, true), pin("a", 100, 118)], measure, true);
+    expect(blocked.selectedLabel).toBe("right");
+    const both = layoutPins([pin("s", 100, 100, true), pin("a", 100, 118), pin("b", 150, 80)], measure, true);
+    expect(both.selectedLabel).toBe("left");
+  });
 });

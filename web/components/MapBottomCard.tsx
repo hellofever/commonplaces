@@ -24,10 +24,13 @@ export function MapBottomCard({
   onClose,
   variant = "floating",
   overlayRef,
+  onLocate,
 }: {
   restaurant: Restaurant | null;
   onClose: () => void;
   variant?: "floating" | "sheet";
+  // Tells MapView the place is centred again (focus mode back on).
+  onLocate?: () => void;
   // MapView's own ref for whichever variant is actually rendered -- lets both
   // PanToSelectedRestaurant and this card's own "Locate on map" button measure the
   // real, rendered overlay footprint (see animateFocusOnRestaurant in MapView) instead
@@ -66,6 +69,7 @@ export function MapBottomCard({
     if (!map || !restaurant) return;
     animateFocusOnRestaurant(map, restaurant, overlayRef?.current ?? null);
     setLocateActive(true);
+    onLocate?.();
   }
 
   if (variant === "sheet") {
