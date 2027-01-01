@@ -166,13 +166,19 @@ struct RestaurantMapView: UIViewRepresentable {
         // Zoom 16 on the pin, with the pin centred in the visible space above the card.
         // Already closer than 16: keep the zoom and only recentre.
         private func focus(on annotation: RestaurantAnnotation, map: MKMapView) {
+            focus(at: annotation.coordinate, sheetHeight: parent?.cardHeight ?? 0, map: map)
+        }
+
+        /// Same framing for any spot, centred in the open space above a sheet of the
+        /// given height (the place card, or a stack's list).
+        private func focus(at coordinate: CLLocationCoordinate2D, sheetHeight: CGFloat, map: MKMapView) {
             let zoom = max(MapZoom.focus, Self.zoom(of: map))
-            let rect = MapZoom.mapRect(center: annotation.coordinate, zoom: zoom, in: map)
+            let rect = MapZoom.mapRect(center: coordinate, zoom: zoom, in: map)
             let mapPointsPerScreenPoint = rect.width / max(map.bounds.width, 1)
             // Centre the pin in the open space between the notch/status bar and the card:
             // move the map's centre down by half the difference of the two insets.
             let topInset = map.safeAreaInsets.top
-            let shiftPoints = Double((parent?.cardHeight ?? 0) - topInset) / 2
+            let shiftPoints = Double(sheetHeight - topInset) / 2
             let shift = shiftPoints * mapPointsPerScreenPoint
             let moved = MKMapRect(x: rect.origin.x, y: rect.origin.y + shift, width: rect.width, height: rect.height)
             map.setVisibleMapRect(moved, animated: true)
@@ -391,8 +397,6 @@ struct RestaurantMapView: UIViewRepresentable {
         static let labelMinZoom = 15.0
         /// Pins whose centres are closer than this (points) form a stack.
         static let stackDistance: CGFloat = 26
-        /// How far the selected pin's circle reaches past its 32pt view (1.5× scale).
-        static let selectedGrowth: CGFloat = 8
         static let stackStep: CGFloat = 6
 
         /// Each stacked pin's id → its stack, best-ranked (top) first.
@@ -480,12 +484,12 @@ struct RestaurantMapView: UIViewRepresentable {
                 guard let v = map.view(for: a), v.superview != nil, !v.isHidden else { return nil }
                 return v.frame.insetBy(dx: 2, dy: 2)
             }
-            // The selected pin (enlarged 1.5×) and its name below it: no other name may
+            // The selected pin (enlarged 2.25×) and its name below it: no other name may
             // ever cover them, even one whose own pin touches them.
             var pinned: [CGRect] = []
             if let selected = groups.first(where: { $0[0].1.isSelected })?[0].1 {
                 let frame = selected.frame
-                let grow = Self.selectedGrowth
+                let grow = RestaurantPinView.selectedGrowth
                 pinned.append(frame.insetBy(dx: -grow, dy: -grow))
                 pinned.append(selected.currentLabelFrame.offsetBy(dx: frame.minX, dy: frame.minY).insetBy(dx: -2, dy: -1))
             }
@@ -520,13 +524,17 @@ struct RestaurantMapView: UIViewRepresentable {
             }
         }
 
-        // Tap on a stacked pin opens the stack's places in the bottom sheet (web:
-        // MapStackCard). A tap on a lone pin, or any dot in focus mode, selects it.
+        // Tap on a stacked pin centres the stack and opens its places in the bottom
+        // sheet (web: MapStackCard). A tap on a lone pin, or any dot in focus mode, selects it.
         func handlePinTap(_ pin: RestaurantAnnotation, on map: MKMapView) {
             if !focusActive, let stack = stacks[pin.id], stack.count > 1 {
                 // MapKit's own delayed tap would select whichever member is underneath.
                 let until = Date.now.addingTimeInterval(0.6)
                 stack.forEach { suppressSelection[$0] = until }
+                // Centre the stack (its top pin, where it's drawn) above the list.
+                if let top = annotationsByID[stack[0]] {
+                    focus(at: top.coordinate, sheetHeight: StackSheet.height(rows: stack.count), map: map)
+                }
                 parent?.onStackTap(stack)
                 return
             }

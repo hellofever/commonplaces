@@ -2,7 +2,7 @@ import MapKit
 import UIKit
 
 // The web's map pin: a 32pt circle in the primary Type's colour, 2pt white ring,
-// white bold Phosphor icon. Selected pins grow 1.5×; in focus mode
+// white bold Phosphor icon. Selected pins grow 2.25×; in focus mode
 // the other pins shrink to small dots.
 final class RestaurantPinView: MKAnnotationView {
     static let reuseID = "restaurantPin"
@@ -145,11 +145,17 @@ final class RestaurantPinView: MKAnnotationView {
     // 48pt-tall hit area centred on the 32pt circle (dots too), widened to cover the
     // name when it shows.
     static let hitSize: CGFloat = 48
-    static let selectedScale: CGFloat = 1.5
+    /// Selected pins grow to 2.25× (72pt), with the name underneath.
+    static let selectedScale: CGFloat = 2.25
+    /// The selected circle's diameter, and how far it reaches past the 32pt view.
+    static var selectedDiameter: CGFloat { size * selectedScale }
+    static var selectedGrowth: CGFloat { (selectedDiameter - size) / 2 }
     static let labelMaxWidth: CGFloat = 110
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        let pad = (Self.hitSize - Self.size) / 2
+        // The enlarged selected circle is tappable all over.
+        let hit = isSelected && !isDot ? max(Self.hitSize, Self.selectedDiameter) : Self.hitSize
+        let pad = (hit - Self.size) / 2
         var area = bounds.insetBy(dx: -pad, dy: -pad)
         if labelShown {
             area = area.union(nameLabel.frame.insetBy(dx: -4, dy: 0))
